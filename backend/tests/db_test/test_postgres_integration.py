@@ -462,7 +462,7 @@ def test_verify_password_ok_no_side_effects(pg_client: PgConn) -> None:
         sessions_before = pg_client.connection().execute(
             "SELECT count(*) AS n FROM sessions").fetchone()["n"]
         assert store.verify_password_ok("IT-auth-pw", "not-default") is True
-        assert store.verify_password_ok("IT-auth-pw", "admin123") is False  # 实际口令非默认
+        assert store.verify_password_ok("IT-auth-pw", "another-guess") is False  # 候选口令错
         assert store.verify_password_ok("IT-auth-ghost", "x") is False  # 不存在=False
         assert pg_client.connection().execute(
             "SELECT count(*) AS n FROM sessions").fetchone()["n"] == sessions_before  # 零副作用

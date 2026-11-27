@@ -28,16 +28,22 @@ def build_users_store() -> "UsersStore | None":
     if store.seed_if_empty(s.ADMIN_USERNAME, s.ADMIN_PASSWORD):
         import logging
 
-        if s.ADMIN_PASSWORD == "admin123":
+        # 是否用默认口令种子：直接看配置项是否等于默认值（不引入额外明文副本）
+        from bidqa.config import Settings
+
+        if s.ADMIN_PASSWORD == Settings.model_fields["ADMIN_PASSWORD"].default:
             logging.getLogger("bidqa").warning(
-                "管理员 %s 以默认口令种子（admin/admin123），请尽快 `bidqa user reset` 改密",
+                "管理员 %s 以默认口令种子（配置未改 ADMIN_PASSWORD），请尽快 `bidqa user reset` 改密",
                 s.ADMIN_USERNAME)
     _users_store_cache = store
     try:
-        if store.verify_password_ok(s.ADMIN_USERNAME, "admin123"):
-            # 对账号真实哈希体检（P1-5 告警升级路径：源码默认空+启动拒绝的强制收口待用户拍板）
+        # 种子指纹比对（2026-11-27 P1-5）：哈希对哈希，不再在代码里持有默认口令明文。
+        # None=旧库无指纹 → 不告警（判不了就不报警，避免狼来了）。
+        if store.is_seed_password(s.ADMIN_USERNAME) is True:
+            import logging
+
             logging.getLogger("bidqa").warning(
-                "管理员账号 %s 仍在用公开默认口令 admin123——"
+                "管理员账号 %s 仍在用「种子口令」（首次建库写入的那个）——"
                 "请 `uv run bidqa user reset admin --password <新口令>` 改密", s.ADMIN_USERNAME)
     except Exception:
         pass  # 体检是尽力而为的告警，不阻塞构建

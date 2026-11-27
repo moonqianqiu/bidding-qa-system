@@ -10,7 +10,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from bidqa.auth.identity import ROLE_GUEST, Identity
+from bidqa.auth.identity import ROLE_ADMIN, ROLE_GUEST, Identity
 from bidqa.auth.passwords import hash_password, mint_token, verify_password
 
 
@@ -29,19 +29,44 @@ class UsersStore:
 
     # ── 种子 ──
     def seed_if_empty(self, admin_username: str, admin_password: str) -> bool:
-        """users 空表则种入首个管理员 + guest 开关默认值；非空即跳过（幂等）。"""
+        """users 空表则种入首个管理员 + guest 开关默认值；非空即跳过（幂等）。
+
+        同事务把**刚插入的那串 password_hash** 存进 `app_settings.admin_seed_hash`
+        作为「种子指纹」——之后判"账号是否仍在用种子口令"只需哈希对哈希，
+        源码里不再需要默认口令明文（安全审计 P1-5，2026-11-27）。
+        口令是加盐哈希，同一口令每次结果不同，所以**不能**用"默认值的新哈希"去比。
+        """
         row = self._conn().execute("SELECT count(*) AS n FROM users").fetchone()
         if row and int(row["n"]) > 0:
             return False
+        seed_hash = hash_password(admin_password)
         self._conn().execute(
             "INSERT INTO users (id, username, password_hash, role, disabled) "
             "VALUES (%s, %s, %s, 'admin', false)",
-            (str(uuid.uuid4()), admin_username, hash_password(admin_password)))
+            (str(uuid.uuid4()), admin_username, seed_hash))
         self._conn().execute(
             "INSERT INTO app_settings (key, value) VALUES ('guest_enabled', 'true') "
             "ON CONFLICT (key) DO NOTHING")
+        self._conn().execute(
+            "INSERT INTO app_settings (key, value) VALUES ('admin_seed_hash', %s) "
+            "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", (seed_hash,))
         self._conn().commit()
         return True
+
+    def is_seed_password(self, username: str) -> bool | None:
+        """该账号的口令是否仍是**种子那一刻**的口令（哈希对哈希，不需要明文）。
+
+        True=仍是种子口令（应告警）；False=已改过；**None=无法判定**
+        （旧库没有 admin_seed_hash 指纹，或账号不存在）——调用方必须把 None
+        与 False 分开呈现，不能把"判不了"说成"没问题"。
+        """
+        seed = self._conn().execute(
+            "SELECT value FROM app_settings WHERE key = 'admin_seed_hash'").fetchone()
+        row = self._conn().execute(
+            "SELECT password_hash FROM users WHERE username = %s", (username,)).fetchone()
+        if not seed or not row:
+            return None
+        return row["password_hash"] == seed["value"]
 
     # ── 登录 ──
     def login(self, username: str, password: str, ttl_hours: int) -> dict | None:
@@ -124,6 +149,20 @@ class UsersStore:
         不能出现「密码已改但旧会话仍有效」的窗口。"""
         conn = self._conn()
         with conn.transaction():
+            # 旧库自愈（2026-11-27）：指纹缺失时，把**即将被替换掉的这串哈希**记为指纹。
+            # 语义 =「历史上被当作初始口令的那串」：若它本就是默认口令，语义恰好正确；
+            # 若人早已改过，则记录后当前哈希≠指纹 → 判定为 False（不误报），
+            # 且 doctor 从此不再永久停在「无法判定」。
+            # **只对 admin 生效**：其它角色的改密不得污染管理员指纹（集成测试里
+            # reset 过 IT- 前缀用户，曾把测试用户哈希写成指纹，导致 doctor 恒静默 = 假阴性）。
+            # 注意：SELECT 也在事务内——放在 transaction() 之外会开一个隐式事务并一直挂着。
+            old = conn.execute(
+                "SELECT password_hash, role FROM users WHERE username = %s",
+                (username,)).fetchone()
+            if old is not None and str(old["role"]) == ROLE_ADMIN:
+                conn.execute(
+                    "INSERT INTO app_settings (key, value) VALUES ('admin_seed_hash', %s) "
+                    "ON CONFLICT (key) DO NOTHING", (old["password_hash"],))
             cur = conn.execute(
                 "UPDATE users SET password_hash = %s WHERE username = %s",
                 (hash_password(password), username))

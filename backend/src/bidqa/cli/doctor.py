@@ -49,11 +49,17 @@ def cmd_doctor(_args, settings: Any) -> int:
         guest = "开" if store.guest_enabled() else "关"
         print(f"  用户体系  就绪（users={n_users}，游客开关={guest}，会话 TTL={settings.SESSION_TTL_HOURS}h）")
         names = {u["username"] for u in store.list_users()}
-        if settings.ADMIN_USERNAME in names and store.verify_password_ok(
-                settings.ADMIN_USERNAME, "admin123"):
-            # 对账号真实哈希体检（.env 配置值≠账号实际口令，2026-11-15 P1-5 收口）
-            print("  ⚠ 管理员账号仍在用公开默认口令 admin123（任何非纯本机场景必须改）："
-                  "`uv run bidqa user reset admin --password <新口令>`")
+        if settings.ADMIN_USERNAME in names:
+            # 种子指纹比对（2026-11-27 P1-5）：哈希对哈希，**源码里不再持有默认口令明文**。
+            # 三态必须分开呈现——None 是「判不了」，绝不能当成「没问题」。
+            hint = "`uv run bidqa user reset admin --password <新口令>`"
+            seeded = store.is_seed_password(settings.ADMIN_USERNAME)
+            if seeded is True:
+                print("  ⚠ 管理员账号仍在用「种子口令」（首次建库写入的那个，通常即公开默认值；"
+                      f"任何非纯本机场景必须改）：{hint}")
+            elif seeded is None:
+                print("  ? 无法判定管理员口令是否为种子口令（库内无 admin_seed_hash 指纹，"
+                      f"旧库特性）：建议执行一次 {hint}")
     except Exception as exc:
         print(f"  用户体系  异常（{type(exc).__name__}: {exc}）")
     return 0

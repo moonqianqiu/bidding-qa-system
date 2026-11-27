@@ -34,9 +34,10 @@ class FakeStore:
         self.resets: list[str] = []
         self.disabled: list[tuple[str, bool]] = []
 
-    def verify_password_ok(self, username: str, candidate: str) -> bool:
-        # P1-5：doctor 对账号真实哈希体检（fake=admin 仍是默认口令）
-        return username == "admin" and candidate == "admin123"
+    def is_seed_password(self, username: str) -> bool | None:
+        # P1-5（2026-11-27）：doctor 改「种子指纹比对」（哈希对哈希，源码无明文）；
+        # fake = admin 仍是种子口令
+        return True if username == "admin" else None
 
     def create_user(self, name, password, role):
         if name in {u["username"] for u in self.users}:
@@ -103,7 +104,7 @@ def test_doctor_armed_reports_users_and_default_password(monkeypatch, capsys,
     assert cli.main(["doctor"]) == 0
     out = capsys.readouterr().out
     assert "用户体系" in out and "users=1" in out and "游客开关=开" in out
-    assert "默认口令" in out  # admin/admin123 未改 → 告警
+    assert "种子口令" in out  # admin 仍用种子口令 → 告警（不再依赖明文常量）
 
 
 def test_doctor_disabled_reports_off(monkeypatch, capsys, settings_factory):
