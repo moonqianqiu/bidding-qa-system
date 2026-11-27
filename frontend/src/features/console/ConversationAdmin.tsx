@@ -14,10 +14,16 @@ import {
 import { useI18n } from "@/lib/i18n";
 import { Overlay } from "./UserAdmin";
 
+const PAGE = 50; // 服务端分页页长（PRD「维护后台」要求分页）
+
 export default function ConversationAdmin() {
   const { t } = useI18n();
   const [rows, setRows] = useState<AdminConvRow[]>([]);
   const [q, setQ] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [total, setTotal] = useState(0);
+  const [offset, setOffset] = useState(0);
   const [loading, setLoading] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -29,11 +35,24 @@ export default function ConversationAdmin() {
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const debounce = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // 过滤条件走 ref：load 只依赖 setState，避免把三个输入塞进 useCallback 依赖里反复重建
+  const filtersRef = useRef({ q: "", from: "", to: "" });
+  filtersRef.current = { q: q.trim(), from: dateFrom.trim(), to: dateTo.trim() };
 
-  const load = useCallback(async (query: string) => {
+  const load = useCallback(async (nextOffset = 0) => {
+    const f = filtersRef.current;
     setLoading(true);
     try {
-      setRows((await listAllConversations(200, query)).conversations);
+      const r = await listAllConversations({
+        limit: PAGE,
+        offset: nextOffset,
+        q: f.q,
+        dateFrom: f.from || undefined,
+        dateTo: f.to || undefined,
+      });
+      setRows(r.conversations);
+      setTotal(r.total ?? r.conversations.length);
+      setOffset(nextOffset);
     } catch (err) {
       setNotice(err instanceof Error ? err.message : String(err));
     } finally {
@@ -42,13 +61,13 @@ export default function ConversationAdmin() {
   }, []);
 
   useEffect(() => {
-    load("");
+    void load(0);
   }, [load]);
 
   const onSearch = (value: string) => {
     setQ(value);
     if (debounce.current) clearTimeout(debounce.current);
-    debounce.current = setTimeout(() => load(value.trim()), 300);
+    debounce.current = setTimeout(() => void load(0), 300);
   };
 
   const toggle = (id: string) => {
@@ -72,7 +91,7 @@ export default function ConversationAdmin() {
       }
       setSelectedIds(new Set());
       setSelecting(false);
-      await load(q.trim());
+      await load(offset);
     } finally {
       setBusy(false);
       setConfirmBatch(false);
@@ -97,7 +116,7 @@ export default function ConversationAdmin() {
     try {
       const r = await purgeEmptyConversations(false);
       setPurgeResult(t.purgeDone(r.deleted ?? 0));
-      await load(q.trim());
+      await load(offset);
     } catch (err) {
       setNotice(err instanceof Error ? err.message : String(err));
     } finally {
@@ -138,6 +157,61 @@ export default function ConversationAdmin() {
         <button className={btnGhost} disabled={busy} onClick={previewPurge}>
           {t.purgeEmptyBtn}
         </button>
+      </div>
+
+      {/* 时间过滤 + 服务端分页（PRD「维护后台」要求的时间列与分页） */}
+      <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-dim">
+        <span>{t.convDateRange}</span>
+        <input
+          type="date"
+          value={dateFrom}
+          onChange={(e) => {
+            setDateFrom(e.target.value);
+            void load(0);
+          }}
+          className="rounded-lg border border-line bg-base px-2 py-1 text-xs text-fg"
+        />
+        <span>~</span>
+        <input
+          type="date"
+          value={dateTo}
+          onChange={(e) => {
+            setDateTo(e.target.value);
+            void load(0);
+          }}
+          className="rounded-lg border border-line bg-base px-2 py-1 text-xs text-fg"
+        />
+        {(dateFrom || dateTo) && (
+          <button
+            className="text-faint hover:text-fg"
+            onClick={() => {
+              setDateFrom("");
+              setDateTo("");
+              void load(0);
+            }}
+          >
+            {t.convDateClear}
+          </button>
+        )}
+        <span className="ml-auto flex items-center gap-2">
+          <button
+            className={btnGhost}
+            disabled={loading || offset === 0}
+            onClick={() => void load(Math.max(0, offset - PAGE))}
+          >
+            ‹ {t.convPrevPage}
+          </button>
+          <span className="tabular-nums text-faint">
+            {t.convPageRange(rows.length ? offset + 1 : 0, offset + rows.length, total)}
+          </span>
+          <button
+            className={btnGhost}
+            disabled={loading || offset + rows.length >= total}
+            onClick={() => void load(offset + PAGE)}
+          >
+            {t.convNextPage} ›
+          </button>
+        </span>
       </div>
 
       {selecting && (
@@ -195,6 +269,15 @@ export default function ConversationAdmin() {
               )}
               <span className="shrink-0 rounded bg-base px-1.5 py-0.5 text-faint">
                 {ownerLabel(row)}
+              </span>
+              {/* 维护结果列（PRD 原文）：该会话收到的 👍/👎 数；0 是真实值（无人评过） */}
+              <span
+                className={`w-16 shrink-0 text-right tabular-nums ${
+                  row.feedback_down > 0 ? "text-amber-600 dark:text-amber-300" : "text-faint"
+                }`}
+                title={t.convFeedbackCol}
+              >
+                👍{row.feedback_up} 👎{row.feedback_down}
               </span>
               <span className="w-32 shrink-0 text-right text-faint">
                 {new Date(row.updated_at).toLocaleString()}

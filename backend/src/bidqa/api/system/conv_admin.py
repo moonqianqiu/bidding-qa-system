@@ -29,14 +29,27 @@ class PurgeRequest(BaseModel):
     dry_run: bool = True  # 先预览再删（prune --dry-run 惯例）
 
 
+_DATE_PATTERN = r"^\d{4}-\d{2}-\d{2}$"
+
+
 @router.get("/api/system/conversations")
-def system_conversations(limit: int = Query(default=200, ge=1, le=500),
-                         q: str = Query(default="", max_length=100)) -> Any:
-    """全库列表（属主 JOIN users；q 对 title ILIKE 过滤）——admin 管理视图。"""
+def system_conversations(limit: int = Query(default=50, ge=1, le=500),
+                         offset: int = Query(default=0, ge=0),
+                         q: str = Query(default="", max_length=100),
+                         date_from: str | None = Query(default=None, pattern=_DATE_PATTERN),
+                         date_to: str | None = Query(default=None, pattern=_DATE_PATTERN)) -> Any:
+    """全库列表（属主 JOIN + 反馈聚合；q 对 title ILIKE；date_from/date_to 过滤 updated_at）。
+
+    分页：`{conversations, total, limit, offset}`——`total` 与列表同口径过滤（单一实现
+    `_admin_where`），前端按 total 翻页。日期格式非法 → 400/4001（Query pattern）。"""
     store = build_conversation_store()
     if store is None:
         return _5031()
-    return {"conversations": store.list_all_conversations(limit=limit, q=q.strip())}
+    q = q.strip()
+    rows = store.list_all_conversations(limit=limit, q=q, offset=offset,
+                                        date_from=date_from, date_to=date_to)
+    total = store.count_all_conversations(q=q, date_from=date_from, date_to=date_to)
+    return {"conversations": rows, "total": total, "limit": limit, "offset": offset}
 
 
 @router.delete("/api/system/conversations/{conv_id}")

@@ -325,12 +325,26 @@ export type AdminConvRow = {
   owner: string | null;
   items: StoredMsg[];
   has_reply: boolean;
+  // 反馈聚合（PRD「维护后台」的『维护结果』列）：0 是真实值（没人评过）
+  feedback_up: number;
+  feedback_down: number;
 };
 
-export const listAllConversations = (limit = 200, q = "") => {
-  const params = new URLSearchParams({ limit: String(limit) });
+export type AdminConvQuery = {
+  limit?: number;
+  offset?: number;
+  q?: string;
+  dateFrom?: string; // YYYY-MM-DD（含当天）
+  dateTo?: string;
+};
+
+export const listAllConversations = (query: AdminConvQuery = {}) => {
+  const { limit = 50, offset = 0, q = "", dateFrom, dateTo } = query;
+  const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
   if (q) params.set("q", q);
-  return jfetch<{ conversations: AdminConvRow[] }>(
+  if (dateFrom) params.set("date_from", dateFrom);
+  if (dateTo) params.set("date_to", dateTo);
+  return jfetch<{ conversations: AdminConvRow[]; total: number; limit: number; offset: number }>(
     `/api/system/conversations?${params.toString()}`,
   );
 };

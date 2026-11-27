@@ -106,23 +106,58 @@ class ConversationStore:
         return ("NOT COALESCE(messages->'items' @> "
                 "'[{\"role\":\"assistant\"}]'::jsonb, false)")
 
-    def list_all_conversations(self, limit: int = 200, q: str = "") -> list[dict]:
-        """控制台全库列表（LEFT JOIN users 取属主名；q 对 title ILIKE 过滤；
-        不带 q 过滤时返回全库）。owner 为 NULL = 机器域（user_id 亦为 NULL）。"""
+    @staticmethod
+    def _admin_where(q: str, date_from: str | None, date_to: str | None) -> tuple[str, list[Any]]:
+        """管理视图过滤条件（单入口，列表与计数共用，避免两处漂移）。
+
+        q → title ILIKE（转义 % _ \\）；date_from/date_to → updated_at 日期区间，
+        **两端都含当天**（date_to 用 `< 次日` 开区间，避免 23:59:59.999 漏行）。
+        列名带 `c.` 前缀：两条 SQL 都把 conversations 别名为 c。"""
         from bidqa.database.bp_schema import escape_like
 
+        clauses: list[str] = []
+        params: list[Any] = []
+        if q:
+            clauses.append("c.title ILIKE %s ESCAPE '\\'")
+            params.append(f"%{escape_like(q)}%")
+        if date_from:
+            clauses.append("c.updated_at >= %s::date")
+            params.append(date_from)
+        if date_to:
+            clauses.append("c.updated_at < (%s::date + 1)")
+            params.append(date_to)
+        return (" WHERE " + " AND ".join(clauses) if clauses else ""), params
+
+    def list_all_conversations(self, limit: int = 200, q: str = "",
+                               offset: int = 0, date_from: str | None = None,
+                               date_to: str | None = None) -> list[dict]:
+        """控制台全库列表（LEFT JOIN users 取属主名；LEFT JOIN feedback 聚合 👍/👎；
+        q 对 title ILIKE 过滤；date_from/date_to 过滤 updated_at）。
+        owner 为 NULL = 机器域（user_id 亦为 NULL）。"""
         sql = ("SELECT c.id::text AS id, c.title, c.provider, c.updated_at, "
                "c.user_id::text AS user_id, u.username AS owner, "
                "c.messages->'items' AS items, "
-               "(messages->'items' @> '[{\"role\":\"assistant\"}]'::jsonb) AS has_reply "
-               "FROM conversations c LEFT JOIN users u ON u.id = c.user_id")
-        params: list[Any] = []
-        if q:
-            sql += " WHERE c.title ILIKE %s ESCAPE '\\'"
-            params.append(f"%{escape_like(q)}%")
-        sql += " ORDER BY c.updated_at DESC LIMIT %s"
-        params.append(limit)
+               "(messages->'items' @> '[{\"role\":\"assistant\"}]'::jsonb) AS has_reply, "
+               "coalesce(f.up, 0) AS feedback_up, coalesce(f.down, 0) AS feedback_down "
+               "FROM conversations c "
+               "LEFT JOIN users u ON u.id = c.user_id "
+               "LEFT JOIN (SELECT conversation_id,"
+               "                  count(*) FILTER (WHERE rating = 'up') AS up,"
+               "                  count(*) FILTER (WHERE rating = 'down') AS down"
+               "           FROM feedback GROUP BY conversation_id) f"
+               "       ON f.conversation_id = c.id")
+        where, params = self._admin_where(q, date_from, date_to)
+        sql += where + " ORDER BY c.updated_at DESC LIMIT %s OFFSET %s"
+        params += [limit, offset]
         return [dict(r) for r in self.connection().execute(sql, params).fetchall()]
+
+    def count_all_conversations(self, q: str = "", date_from: str | None = None,
+                                date_to: str | None = None) -> int:
+        """同口径计数（分页用）：过滤条件与列表共用 `_admin_where`。"""
+        where, params = self._admin_where(q, date_from, date_to)
+        row = self.connection().execute(
+            f"SELECT count(*) AS n FROM conversations c{where}", params).fetchone()
+        return int(row["n"])
 
     def empty_conversations(self, protect_minutes: int = 10) -> dict[str, Any]:
         """空壳盘点（purge 预览）：{count, samples(标题×≤20)}；保护窗默认 10 分钟。"""

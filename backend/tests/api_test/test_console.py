@@ -129,11 +129,20 @@ class FakePg:
     def connection(self):
         return FakeConn({"bidding_procurement": 8489, "conversations": 2, "feedback": 0})
 
-    def list_all_conversations(self, limit: int = 200, q: str = "") -> list[dict]:
+    def list_all_conversations(self, limit: int = 200, q: str = "", offset: int = 0,
+                               date_from: str | None = None,
+                               date_to: str | None = None) -> list[dict]:
         rows = self.conversations
         if q:
             rows = [r for r in rows if q.lower() in r["title"].lower()]
-        return rows[:limit]
+        return rows[offset:offset + limit]
+
+    def count_all_conversations(self, q: str = "", date_from: str | None = None,
+                                date_to: str | None = None) -> int:
+        rows = self.conversations
+        if q:
+            rows = [r for r in rows if q.lower() in r["title"].lower()]
+        return len(rows)
 
     def delete_conversation(self, conv_id: str, *args, **kwargs) -> bool:
         if not any(c["id"] == conv_id for c in self.conversations):
@@ -382,6 +391,25 @@ def test_all_conversations_bypass_visibility(settings_factory, monkeypatch):
     assert bobs["has_reply"] is False
     q = client.get("/api/system/conversations", headers=auth(), params={"q": "bob"})
     assert [c["title"] for c in q.json()["conversations"]] == ["bob 的会话"]
+
+
+def test_all_conversations_paging_and_date_param(settings_factory, monkeypatch):
+    """分页口（PRD「维护后台」）：返回 total/limit/offset，且 total 与列表同口径过滤；
+    日期格式非法在参数层挡下（400/4001），不进业务逻辑。"""
+    client = admin_client(monkeypatch, settings_factory, FakeUsersStore(), FakePg())
+    r = client.get("/api/system/conversations", headers=auth(),
+                   params={"limit": 1, "offset": 1})
+    body = r.json()
+    assert body["total"] == 2 and body["limit"] == 1 and body["offset"] == 1
+    assert len(body["conversations"]) == 1
+
+    bad = client.get("/api/system/conversations", headers=auth(),
+                     params={"date_from": "2026/11/01"})
+    assert bad.status_code == 400 and bad.json()["error_code"] == 4001
+
+    ok = client.get("/api/system/conversations", headers=auth(),
+                    params={"date_from": "2026-11-01", "date_to": "2026-11-30"})
+    assert ok.status_code == 200
 
 
 def test_admin_bypass_delete_other_users_conversation(settings_factory, monkeypatch):
