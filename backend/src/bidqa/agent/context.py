@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from bidqa.tools.base import ToolRegistry
 
-BASE_TOOLS = ("search_knowledge", "search_database", "search_graph")
+BASE_TOOLS = ("search_knowledge", "search_database", "search_graph", "check_compliance")
 WEB_TOOLS = ("search_web",)  # D5 Exa 并入 search_web 第二供应商（供应商在 WEB_SEARCH_PROVIDERS 配置层解决）
 CLARIFY_TOOL = "ask_clarification"
 

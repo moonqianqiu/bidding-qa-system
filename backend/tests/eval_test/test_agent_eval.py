@@ -296,7 +296,7 @@ def _golden_num(case: dict) -> int:
 
 
 def test_golden_agent_v0_extended_valid() -> None:
-    """真实黄金集扩例（WP5c）：总数 40、id 唯一、新例带 note、澄清闸门双向对账。
+    """真实黄金集扩例（WP5c + D8）：总数 42、id 唯一、新例带 note、澄清闸门双向对账。
 
     对账零成本钉进契约测试：query_type=clarify 必须命中澄清判据、其余用例不得
     误触发（误触发 → 付费跑批全红，2026-11-15 扩例轮先例）。
@@ -304,11 +304,11 @@ def test_golden_agent_v0_extended_valid() -> None:
     from bidqa.agent.clarify import is_underqualified
 
     cases = load_golden(str(REPO_GOLDEN))
-    assert len(cases) == 40  # 33 + 7（WP5c）
+    assert len(cases) == 42  # 33 + 7（WP5c）+ 2（D8 正向/反向）
     ids = [c["id"] for c in cases]
     assert len(ids) == len(set(ids))
     fresh = [c for c in cases if _golden_num(c) >= 34]
-    assert 6 <= len(fresh) <= 8 and all(c.get("note") for c in fresh)
+    assert 6 <= len(fresh) <= 10 and all(c.get("note") for c in fresh)
     for c in cases:
         assert c["id"] and c["question"] and c["expected_tools"]
         assert all(c["expected_tools"]) and c.get("query_type")

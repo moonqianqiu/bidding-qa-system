@@ -17,6 +17,7 @@ from typing import Any
 from bidqa.clients.tavily import web_cache
 from bidqa.tools.base import ToolRegistry
 from bidqa.tools.clarify import AskClarificationTool
+from bidqa.tools.compliance import CheckComplianceTool
 from bidqa.tools.db_tool import SearchDatabaseTool
 from bidqa.tools.graph_tool import SearchGraphTool
 from bidqa.tools.knowledge import SearchKnowledgeTool
@@ -37,6 +38,8 @@ def build_registry(retriever, chat, bp, neo, web_clients: dict, reranker) -> Too
     registry.register(AskClarificationTool())
     if retriever is not None:
         registry.register(SearchKnowledgeTool(retriever, chat))
+        # D8：条款合规审查复用同一 retriever（能力缺失即不注册，与 D1 同源）
+        registry.register(CheckComplianceTool(retriever))
     if bp is not None:
         registry.register(SearchDatabaseTool(bp))
     if neo is not None:
