@@ -2,7 +2,29 @@
 
 from fastapi.testclient import TestClient
 
+from bidqa.errors import safe_error
 from bidqa.main import create_app
+
+
+# ── safe_error（参考库 🟢#34：错误消息不向用户泄露内部地址/凭据）──
+def test_safe_error_redacts_url_and_secret() -> None:
+    exc = RuntimeError("connect failed for url 'http://127.0.0.1:18888/v1/chat' "
+                       "key sk-abcd1234567890abcd")
+    out = safe_error(exc)
+    assert out.startswith("RuntimeError:")
+    assert "127.0.0.1" not in out and "<url>" in out
+    assert "1234567890abcd" not in out  # 掩码规则先于 URL 清洗生效
+
+
+def test_safe_error_type_only_and_truncated() -> None:
+    assert safe_error(ValueError("boom"), keep_message=False) == "ValueError"
+    long = safe_error(RuntimeError("x" * 500))
+    assert len(long) <= 200  # 类型名 + 截断后的消息
+    assert safe_error(BoltError("bolt://10.0.0.5:7687 refused")).count("<url>") == 1
+
+
+class BoltError(Exception):
+    pass
 
 
 def test_not_found_uses_unified_body(settings_factory):

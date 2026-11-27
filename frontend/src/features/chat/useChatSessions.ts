@@ -12,6 +12,7 @@ import {
   type ConvSummary, type FeedbackRating, type StoredMsg,
 } from "@/lib/api";
 import type { AuthUser } from "@/lib/auth";
+import { newId } from "@/lib/id";
 
 /** 服务端会话摘要 → 前端会话（messages 惰性：openConversation 时按需拉详情）。 */
 function toConversation(s: ConvSummary): Conversation {
@@ -53,7 +54,7 @@ function patchLastAssistantIn(
 
 function newConversation(): Conversation {
   return {
-    id: crypto.randomUUID(),
+    id: newId(),
     title: "新会话",
     updatedAt: Date.now(),
     messages: [],

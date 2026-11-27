@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChatMessage } from "@/lib/types";
 import { makeSeqGuard, streamChat } from "@/lib/sse";
 import type { AuthUser } from "@/lib/auth";
+import { newId } from "@/lib/id";
 import type { useChatSessions } from "@/features/chat/useChatSessions";
 
 type Sessions = ReturnType<typeof useChatSessions>;
@@ -86,10 +87,10 @@ export function useChatStream(
       const convoId = active.id;
       const requestSeq = ++requestSeqRef.current;
       const userMsg: ChatMessage = {
-        id: crypto.randomUUID(), role: "user", content: text, ts: Date.now(),
+        id: newId(), role: "user", content: text, ts: Date.now(),
       };
       const assistantMsg: ChatMessage = {
-        id: crypto.randomUUID(), role: "assistant", content: "", ts: Date.now(),
+        id: newId(), role: "assistant", content: "", ts: Date.now(),
       };
       updateConvo(convoId, (c) => ({
         ...c,

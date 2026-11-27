@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 
 from bidqa.api.deps import degraded_503, rate_limited_429
+from bidqa.errors import safe_error
 from bidqa.api.ratelimit import rate_identity
 from bidqa.application.ask import AskUnavailable, ask_direct
 from bidqa.config import get_settings
@@ -39,4 +40,4 @@ def ask(payload: AskRequest, request: Request,
     try:
         return ask_direct(payload.question, payload.top_k)
     except AskUnavailable as exc:
-        return degraded_503(str(exc))
+        return degraded_503(safe_error(exc))  # 抹掉上游 URL（参考库 🟢#34）

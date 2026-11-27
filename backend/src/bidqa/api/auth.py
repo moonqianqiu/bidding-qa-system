@@ -8,6 +8,9 @@ login/guest/me 在中间件豁免清单（登录引导，未登录可访问）�
 from __future__ import annotations
 
 import secrets
+import threading
+import time
+from collections import deque
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
@@ -17,10 +20,47 @@ from pydantic import BaseModel, Field
 from bidqa.auth.factory import build_users_store
 from bidqa.auth.identity import MACHINE_USERNAME, ROLE_ADMIN, Identity
 from bidqa.config import get_settings
-from bidqa.api.deps import degraded_503
+from bidqa.api.deps import degraded_503, rate_limited_429
 from bidqa.errors import EC_FORBIDDEN, EC_UNAUTHORIZED, error_body
 
 router = APIRouter()
+
+# 登录失败限流（安全债 #11，2026-11-27）：此前登录**没有任何失败约束**，
+# 口令可被无限次试。按 username 计失败次数（不看 IP：本项目单机/内网，
+# 口径与「防口令爆破」目标一致；成功登录立即清零，正常用户误输几次不受影响）。
+LOGIN_MAX_FAILS = 5
+LOGIN_FAIL_WINDOW_S = 900.0  # 15 分钟
+
+_login_fails: dict[str, deque[float]] = {}
+_login_lock = threading.Lock()
+
+
+def _fail_window(username: str) -> deque[float]:
+    """取该用户的有效失败时间戳（顺手淘汰窗口外条目，免长跑膨胀）。"""
+    now = time.monotonic()
+    dq = _login_fails.setdefault(username, deque())
+    while dq and now - dq[0] > LOGIN_FAIL_WINDOW_S:
+        dq.popleft()
+    return dq
+
+
+def _too_many_fails(username: str) -> int:
+    """超限返回建议重试秒数（0 = 未超限）。"""
+    with _login_lock:
+        dq = _fail_window(username)
+        if len(dq) < LOGIN_MAX_FAILS:
+            return 0
+        return max(1, int(LOGIN_FAIL_WINDOW_S - (time.monotonic() - dq[0])))
+
+
+def _record_fail(username: str) -> None:
+    with _login_lock:
+        _fail_window(username).append(time.monotonic())
+
+
+def _clear_fails(username: str) -> None:
+    with _login_lock:
+        _login_fails.pop(username, None)
 
 
 class LoginRequest(BaseModel):
@@ -41,15 +81,23 @@ def _503() -> JSONResponse:
 
 @router.post("/api/auth/login")
 def login(payload: LoginRequest, settings: Any = Depends(get_settings)) -> Any:
-    """账号密码登录 → 发会话令牌；凭据错误统一 401/4011（不区分用户不存在，防枚举）。"""
+    """账号密码登录 → 发会话令牌；凭据错误统一 401/4011（不区分用户不存在，防枚举）。
+
+    失败限流（429/4291）：同 username 15 分钟内失败 ≥5 次即拒绝，成功登录清零。"""
     store = _store_or_503()
     if store is None:
         return _503()
-    session = store.login(payload.username.strip(), payload.password,
+    username = payload.username.strip()
+    retry_after = _too_many_fails(username)
+    if retry_after:
+        return rate_limited_429(retry_after)  # 先挡爆破再谈校验（校验要打库）
+    session = store.login(username, payload.password,
                           settings.SESSION_TTL_HOURS)
     if session is None:
+        _record_fail(username)
         return JSONResponse(status_code=401,
                             content=error_body(EC_UNAUTHORIZED, "用户名或密码错误"))
+    _clear_fails(username)
     return session
 
 

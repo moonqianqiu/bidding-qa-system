@@ -20,6 +20,7 @@ from bidqa.api.chat.schema import ChatStreamRequest
 from bidqa.api.chat.sse import SseChannel
 from bidqa.api.conversations import _scope
 from bidqa.api.deps import degraded_503, rate_limited_429
+from bidqa.errors import safe_error
 from bidqa.api.ratelimit import rate_identity
 from bidqa.application.chat.availability import chat_available
 from bidqa.application.chat.done import build_done_event as compose_done_event
@@ -112,7 +113,7 @@ def chat_stream(payload: ChatStreamRequest, request: Request,
             outcome = run_chat_job(job, channel.emit)
         except ChatJobError as exc:
             channel.emit("_error", {"error_code": EC_SOURCE_DEGRADED,
-                                    "message": str(exc)})
+                                    "message": safe_error(exc)})
             return
         channel.emit("_result", outcome)
         if outcome.compress is not None:

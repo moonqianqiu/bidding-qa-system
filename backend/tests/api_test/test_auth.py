@@ -287,3 +287,37 @@ def test_logout_revokes_session(settings_factory, monkeypatch):
     assert store.logged_out == ["t1"]
     assert client.get("/api/whatever",
                       headers={"Authorization": "Bearer t1"}).status_code == 404
+
+
+# ── 登录失败限流（安全债 #11，2026-11-27）──
+def test_login_lockout_after_repeated_failures(settings_factory, monkeypatch):
+    """同用户名 15 分钟内失败 ≥5 次 → 429/4291 + Retry-After（即使密码正确也拒）；
+    计数按用户名隔离，别的账号不受连累。"""
+    auth_mod._login_fails.clear()
+    store = FakeUsersStore()
+    client = armed_client(monkeypatch, settings_factory, store)
+    for _ in range(auth_mod.LOGIN_MAX_FAILS):
+        assert client.post("/api/auth/login",
+                           json={"username": "alice", "password": "bad"}).status_code == 401
+    blocked = client.post("/api/auth/login", json={"username": "alice", "password": "pw"})
+    assert blocked.status_code == 429
+    assert blocked.json()["error_code"] == 4291
+    assert int(blocked.headers["Retry-After"]) > 0
+    # 隔离：另一个用户名照常走校验（密码错 → 401 而非 429）
+    other = client.post("/api/auth/login", json={"username": "bob", "password": "pw"})
+    assert other.status_code == 401
+
+
+def test_login_success_clears_failure_counter(settings_factory, monkeypatch):
+    """成功登录清零：误输几次不该把正常用户锁 15 分钟。"""
+    auth_mod._login_fails.clear()
+    store = FakeUsersStore()
+    client = armed_client(monkeypatch, settings_factory, store)
+    for _ in range(auth_mod.LOGIN_MAX_FAILS - 1):
+        client.post("/api/auth/login", json={"username": "alice", "password": "bad"})
+    assert client.post("/api/auth/login",
+                       json={"username": "alice", "password": "pw"}).status_code == 200
+    # 清零后仍可继续失败，且不会立刻 429
+    for _ in range(auth_mod.LOGIN_MAX_FAILS - 1):
+        assert client.post("/api/auth/login",
+                           json={"username": "alice", "password": "bad"}).status_code == 401

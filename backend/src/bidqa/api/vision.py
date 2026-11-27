@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from bidqa.api.deps import degraded_503, rate_limited_429
+from bidqa.errors import safe_error
 from bidqa.api.ratelimit import rate_identity
 from bidqa.application.image.analyze import analyze_image
 from bidqa.application.image.qwen import VisionUnavailable
@@ -96,7 +97,7 @@ def vision(payload: VisionRequest, request: Request,
         result = analyze_image(data_url, original_url, payload.mode)
     except VisionUnavailable as exc:
         _note(503)
-        return degraded_503(str(exc))
+        return degraded_503(safe_error(exc))  # 抹掉上游 URL（参考库 🟢#34）
     _note(200)
     ref = get_ref_store().put(result.text)
     return {"image_ref": ref, "description": result.text, "filename": payload.filename,

@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends
 from neo4j import GraphDatabase
 
 from bidqa.config import Settings, get_settings
+from bidqa.errors import safe_error
 
 router = APIRouter()
 
@@ -29,7 +30,7 @@ def _probe(name: str, fn) -> dict:
         return {"status": "ok", "latency_ms": int((time.perf_counter() - t0) * 1000)}
     except Exception as exc:  # 探测失败 = 不可用（诚实降级）
         return {"status": "不可用", "latency_ms": int((time.perf_counter() - t0) * 1000),
-                "error": str(exc)[:120]}
+                "error": safe_error(exc)}  # 免鉴权端点：抹 URL/掩码后截断
 
 
 def _probe_all(settings: Settings) -> dict:
