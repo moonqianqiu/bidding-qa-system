@@ -40,6 +40,14 @@ export default function UserBox(p: Props) {
           ▤ {t.dashboardTitle}
         </a>
       )}
+      {p.authUser?.role !== "guest" && (
+        <a
+          href="/graph"
+          className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs text-dim hover:bg-panel hover:text-fg"
+        >
+          ◉ {t.graphTitle}
+        </a>
+      )}
       {p.authUser?.role === "admin" && (
         <a
           href="/console"

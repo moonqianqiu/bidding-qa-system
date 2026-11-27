@@ -91,6 +91,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from bidqa.api.conversations import router as conversations_router
     from bidqa.api.dashboard import router as dashboard_router
     from bidqa.api.eval_runs import router as eval_router
+    from bidqa.api.graph import router as graph_router
     from bidqa.api.system.router import router as system_router
     from bidqa.api.vision import router as vision_router
 
@@ -99,6 +100,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(chat_stream_router)
     app.include_router(conversations_router)
     app.include_router(dashboard_router)
+    app.include_router(graph_router)
     app.include_router(system_router)
     app.include_router(eval_router)
     app.include_router(vision_router)

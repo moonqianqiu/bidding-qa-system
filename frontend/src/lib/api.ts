@@ -207,6 +207,50 @@ export type Dashboard = {
 
 export const getDashboard = () => jfetch<Dashboard>("/api/dashboard");
 
+// ── 图谱关系视图（A17；任意登录用户可读）──
+export type GraphNode = {
+  id: string;
+  label: string;
+  type: "subject" | "supplier" | "purchaser";
+  weight: number;
+  amount: number;
+};
+
+export type GraphEdge = {
+  source: string;
+  target: string;
+  type: "WON" | "PROCURED";
+  weight: number;
+};
+
+export type GraphNeighborhood =
+  | {
+      subject: string;
+      nodes: GraphNode[];
+      edges: GraphEdge[];
+      stats: {
+        projects: number;
+        amount: number;
+        suppliers: number;
+        purchasers: number;
+        truncated: boolean;
+      };
+    }
+  | { status: "不可用" };
+
+export type GraphSubjects =
+  | { subjects: { label: string; projects: number; amount: number }[] }
+  | { status: "不可用" };
+
+export const getGraphSubjects = (limit = 20) =>
+  jfetch<GraphSubjects>(`/api/graph/subjects?limit=${limit}`);
+
+export const getGraphNeighborhood = (subject: string, suppliers = 25, purchasers = 12) =>
+  jfetch<GraphNeighborhood>(
+    `/api/graph/neighborhood?subject=${encodeURIComponent(subject)}` +
+      `&suppliers=${suppliers}&purchasers=${purchasers}`,
+  );
+
 // 运行时快照（KPI uptime/请求/错误 + 运行时区块）
 export type Metrics = {
   uptime_s: number;

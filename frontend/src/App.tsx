@@ -1,5 +1,5 @@
-// 路由壳（react-router-dom）：6 个路由与原 Next App Router 文件路由一一对应
-// （/ 问答主页 · /login · /console · /eval · /dashboard · catch-all 404）。
+// 路由壳（react-router-dom）：7 个路由与原 Next App Router 文件路由一一对应
+// （/ 问答主页 · /login · /console · /eval · /dashboard · /graph · catch-all 404）。
 // 页面组件原样保留在 src/app/*/page.tsx，仅外层从文件路由换成显式路由表。
 
 import { Route, Routes } from "react-router-dom";
@@ -8,6 +8,7 @@ import LoginPage from "@/app/login/page";
 import ConsolePage from "@/app/console/page";
 import DashboardPage from "@/app/dashboard/page";
 import EvalPage from "@/app/eval/page";
+import GraphPage from "@/app/graph/page";
 
 // 404 兜底页：对齐 Next App Router 内置 404 的呈现（大号 404 + 提示语，居中）
 function NotFound() {
@@ -26,6 +27,7 @@ export default function App() {
       <Route path="/login" element={<LoginPage />} />
       <Route path="/console" element={<ConsolePage />} />
       <Route path="/dashboard" element={<DashboardPage />} />
+      <Route path="/graph" element={<GraphPage />} />
       <Route path="/eval" element={<EvalPage />} />
       <Route path="*" element={<NotFound />} />
     </Routes>
