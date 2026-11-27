@@ -32,6 +32,14 @@ export default function UserBox(p: Props) {
           ⬇ {t.exportChat}
         </button>
       )}
+      {p.authUser?.role !== "guest" && (
+        <a
+          href="/dashboard"
+          className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs text-dim hover:bg-panel hover:text-fg"
+        >
+          ▤ {t.dashboardTitle}
+        </a>
+      )}
       {p.authUser?.role === "admin" && (
         <a
           href="/console"

@@ -178,6 +178,35 @@ export type ConsoleStats = {
 
 export const getConsoleStats = () => jfetch<ConsoleStats>("/api/system/console");
 
+// ── 业务数据看板（A16；不属 /api/system 管理面，任意登录用户可读）──
+export type DashRow = { label: string; projects: number; amount: number };
+
+export type Dashboard = {
+  kpi:
+    | {
+        projects: number;
+        amount_total: number;
+        amount_avg: number;
+        regions: number;
+        subjects: number;
+        purchasers: number;
+        suppliers: number;
+      }
+    | { status: "不可用" };
+  daily: DashRow[];
+  top: {
+    region: DashRow[];
+    subject: DashRow[];
+    purchaser: DashRow[];
+    supplier: DashRow[];
+  };
+  feedback: { up: number; down: number };
+  traffic: { sends: number; send_errors: number; note: string };
+  cache?: string;
+};
+
+export const getDashboard = () => jfetch<Dashboard>("/api/dashboard");
+
 // 运行时快照（KPI uptime/请求/错误 + 运行时区块）
 export type Metrics = {
   uptime_s: number;
