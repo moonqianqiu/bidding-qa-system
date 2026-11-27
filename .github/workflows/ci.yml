@@ -88,5 +88,5 @@ jobs:
         run: npm ci
       - name: 类型检查
         run: npx tsc --noEmit
-      - name: 构建（五路由预渲染）
+      - name: 构建（六页面 SPA 构建）
         run: npm run build

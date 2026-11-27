@@ -30,7 +30,7 @@
 ## 2. 架构与技术栈
 
 ```
-frontend/  Vite + React 19 + Tailwind 4            app 薄壳（react-router 五路由）+ features/chat · features/console · lib
+frontend/  Vite + React 19 + Tailwind 4            app 薄壳（react-router 六页面）+ features/chat · features/console · lib
 backend/   FastAPI（Python 3.14 + uv，src/bidqa）   api · application · agent · tools · rag · clients · database · auth · ingest · eval · obs · cli
 services/  绿色安装数据服务                          Qdrant / PostgreSQL / Neo4j 官方 zip，数据在 data/db/
 deploy/    启停编排脚本                              start / stop / status / e2e / 服务安装
@@ -59,6 +59,7 @@ cd frontend && npm run dev                                            # http://1
 
 | 你的目的 | 路径 |
 |---|---|
+| **刚接触 / 要汇报** | [00 项目导读](./docs/00_项目导读.md)（15 分钟建立全局：一次提问怎么跑 + 东西都在哪 + 凭什么信它） |
 | **跑起来用** | 本文 §3 → [部署手册](./docs/部署手册.md) |
 | **看懂原理** | [01](./docs/01_系统框架设计.md) §1-§2 → [04 图解与走读](./docs/04_项目结构流程图.md) → [核心算法](./docs/核心算法.md) |
 | **改代码** | [AGENTS.md](./AGENTS.md) → [01](./docs/01_系统框架设计.md) §3 契约 → 对应模块 → 改完跑 [03 §0.1 DoD](./docs/03_项目规划.md) + [部署手册 §4](./docs/部署手册.md) |
@@ -69,9 +70,10 @@ cd frontend && npm run dev                                            # http://1
 
 | 文档 | 回答什么 | 不放什么 |
 |---|---|---|
+| [docs/00_项目导读.md](./docs/00_项目导读.md) | **从哪开始**：这是什么 / 一次提问的生命周期 / 模块与数据速览 / 凭什么信它 | 契约细节、参数表 |
 | [AGENTS.md](./AGENTS.md) | 改代码的规则：硬约束 / 红线 / 契约流程 / 改动剧本 | 系统介绍 |
 | [docs/01_系统框架设计.md](./docs/01_系统框架设计.md) | 设计权威：模块职责 / 接口契约 / 数据模型 / 配置 / 进程模型 | 过程与状态 |
-| [docs/02_功能结构细化.md](./docs/02_功能结构细化.md) | 做什么、做到什么程度：8 大功能域 · 71 个功能点 · 量化验收指标 | 设计细节 |
+| [docs/02_功能结构细化.md](./docs/02_功能结构细化.md) | 做什么、做到什么程度：8 大功能域 · 74 个功能点 · 量化验收指标 | 设计细节 |
 | [docs/03_项目规划.md](./docs/03_项目规划.md) | 为什么这么做：定位 / 决策 / DoD / 风险登记 / PRD 对照 | 已收官的任务明细 |
 | [docs/04_项目结构流程图.md](./docs/04_项目结构流程图.md) | 系统长什么样：图解 / 代码级走读 / 概念词典 / 代码地图 | 参数表 |
 | [docs/核心算法.md](./docs/核心算法.md) | 怎么算的：检索链路 / 工具循环 / 归一入口 / 组件机制 | 接口契约 |
@@ -84,7 +86,7 @@ cd frontend && npm run dev                                            # http://1
 ## 6. 质量与验收
 
 ```bash
-cd backend && uv run pytest -q        # 全量全绿（服务离线时集成例 skip 属预期；当前 765 例）
+cd backend && uv run pytest -q        # 全量全绿（服务离线时集成例 skip 属预期；当前 789 例）
 cd frontend && npm run typecheck      # 前端类型检查（Vite 版，CI 同款 npx tsc --noEmit）
 bash deploy/e2e-chat.sh               # SSE 三走向（机器断言版；真实调用主模型）
 cd backend && uv run bidqa eval --golden ../eval/golden/agent_v0.jsonl --mode agent
