@@ -26,6 +26,8 @@ export function useConsoleData() {
   const [logQuery, setLogQuery] = useState("");
   const logFilterRef = useRef({ level: "INFO", q: "" });
   logFilterRef.current = { level: logLevel, q: logQuery.trim() };
+  const refreshCoreRef = useRef<() => Promise<void>>(async () => {});
+  const retriesRef = useRef(0); // 首屏失败重试计数（成功后归零）
 
   const refreshCore = useCallback(async () => {
     const me = getUser();
@@ -40,13 +42,26 @@ export function useConsoleData() {
       setHealth(h);
       setMetrics(m);
       setError("");
+      retriesRef.current = 0;
     } catch (err) {
       if (err instanceof ApiError && err.status === 403) setForbidden(true);
-      else setError(err instanceof Error ? err.message : String(err));
+      else {
+        setError(err instanceof Error ? err.message : String(err));
+        // 首屏偶发失败（令牌刚落盘/连接冷启）→ 退避重试两次，别让 KPI 停在「不可用」
+        if (retriesRef.current < 2) {
+          retriesRef.current += 1;
+          setTimeout(() => void refreshCoreRef.current(), 1500 * retriesRef.current);
+        }
+      }
     } finally {
       setLoaded(true);
     }
   }, []);
+
+  // refreshCore 自引用（重试回调）——用 ref 转发，避免把自身塞进依赖造成重建
+  useEffect(() => {
+    refreshCoreRef.current = refreshCore;
+  }, [refreshCore]);
 
   const refreshLogs = useCallback(async () => {
     try {

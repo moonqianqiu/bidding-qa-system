@@ -25,6 +25,8 @@ def test_metrics_shape_and_cache(settings_factory, monkeypatch) -> None:
     body = r1.json()
     assert body["uptime_s"] >= 0 and "requests" in body
     assert body["resources"]["cpu_percent"] is not None  # psutil 在或「不可用」都不炸
+    # 盘符锚点取自模块所在卷：旧实现拿 QDRANT_URL 去协议头当路径（"127.0.0.1:6333"）恒失败
+    assert body["resources"]["disk_free_gb"] != "不可用"
     r2 = client.get("/api/system/metrics")
     assert r2.json() == body  # 5s 缓存
 

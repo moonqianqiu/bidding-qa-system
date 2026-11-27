@@ -31,18 +31,22 @@ def system_metrics(settings: Settings = Depends(get_settings)) -> dict[str, Any]
 
     resources: dict[str, Any] = {"note": "进程内快照"}
     try:
-        proc = __import__("psutil", fromlist=["Process"]).Process()
+        import psutil
+
+        proc = psutil.Process()
         resources["cpu_percent"] = proc.cpu_percent(interval=0.05)
-        mem = proc.memory_info()
-        resources["rss_mb"] = round(mem.rss / 1024 / 1024, 1)
+        resources["rss_mb"] = round(proc.memory_info().rss / 1024 / 1024, 1)
     except Exception:
         resources["cpu_percent"] = "不可用"  # 取不到记「不可用」，绝不记 0
         resources["rss_mb"] = "不可用"
     try:
         import shutil
+        from pathlib import Path
 
-        usage = shutil.disk_usage(settings.QDRANT_URL.split("//")[-1] or ".")
-        resources["disk_free_gb"] = round(usage.free / 1024**3, 1)
+        # 盘符取自本模块所在卷（此前用 QDRANT_URL 去协议头当路径，
+        # "127.0.0.1:6333" 不是可 stat 的路径 → 恒判不可用）
+        resources["disk_free_gb"] = round(
+            shutil.disk_usage(Path(__file__).resolve().anchor or "/").free / 1024**3, 1)
     except Exception:
         resources["disk_free_gb"] = "不可用"
 

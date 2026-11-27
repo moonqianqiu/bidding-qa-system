@@ -108,7 +108,10 @@ class SearchDatabaseTool(BaseTool[SearchDatabaseArgs]):
                                 "建议改用地区、供应商、采购人或时间维度查询。")
         if args.query_type == "detail_search":
             text = _format_details(rows)
-            return tool_result(text=text, sources=self._detail_sources(rows))
+            # 明细只在与 order_by 同用时出图（2026-11-27）：排序明细=排行榜，天然可画；
+            # 无序明细是检索结果，不是榜单，不出图（口径见 docs/01 §3.7）
+            charts = [_detail_chart(rows)] if args.order_by else []
+            return tool_result(text=text, sources=self._detail_sources(rows), charts=charts)
         text, chart = self._aggregate_output(args.query_type, rows)
         return tool_result(text=text, charts=[chart],
                            sources=[self._aggregate_source(args, rows)])
@@ -172,6 +175,24 @@ class SearchDatabaseTool(BaseTool[SearchDatabaseArgs]):
                          "publish_date": str(row.get("publish_date") or "")},
             })
         return sources
+
+
+def _detail_chart(rows: list[dict]) -> dict:
+    """明细排行榜图表（仅 order_by 排序时调用）：items[].value = 中标金额（元）。
+    金额取不到的行**跳过不画**（绝不记 0 假装是零元项目）；全取不到→空 items，
+    由 B7 `sanitize_chart` 整张不收。"""
+    items = []
+    for row in rows:
+        amount = row.get("award_amount")
+        if amount is None:
+            continue
+        name = str(row.get("project_name") or row.get("project_no") or "（未命名项目）")
+        label = name if len(name) <= 20 else name[:19] + "…"
+        items.append({"label": label, "value": int(amount)})
+    return {
+        "id": "", "kind": "bar", "title": f"中标金额 Top{len(rows)}（按中标金额降序）",
+        "source": "db", "format": "int", "max": None, "items": items,
+    }
 
 
 def _format_details(rows: list[dict]) -> str:

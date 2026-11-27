@@ -9,14 +9,14 @@
 1. 读 `AGENTS.md`（硬约束 10 条 + 预算红线）→ `docs/04` §6（一次提问的代码级走读，路径已对齐 v2.0 结构）
 2. 结构速览：`docs/01` §1 分层树——**api=HTTP 适配壳、application=业务用例、工厂在各包 factory.py、组合根只有 container.build_agent_stack**；分层边界由 `tests/test_layering.py` AST 钉死（违规即红）
 3. 拉起服务：`bash deploy/start.sh` → **立刻** `curl 127.0.0.1:8000/api/health` 六组件全 `ok`
-4. 跑验证三连：`cd backend && uv run pytest -q`（769 例）/ `cd frontend && npm run build` / `bash deploy/e2e-chat.sh`（真实调用主模型，先看 §3 成本口径）
+4. 跑验证三连：`cd backend && uv run pytest -q`（765 例）/ `cd frontend && npm run build` / `bash deploy/e2e-chat.sh`（真实调用主模型，先看 §3 成本口径）
 
 ## 2. 质量现状（快照，接手时按 §6 复核）
 
 | 项 | 状态 | 复核命令 |
 |---|---|---|
 | 标签 | `v1.0-baseline` → `v2.0-refactored` → `v2.1-kg-normalize` → `v2.2-structure-cleanup` → `v2.3-dual-vision` → `v2.4-audit-repair` → `v2.5`（2026-11-21）→ `v2.6`（2026-11-23 检索通道收口：b=0.5）→ **`v2.7`（2026-11-23 自建 bge-m3 / 学习型 sparse 启用）** | `git tag -l && git log --oneline -12` |
-| 后端测试 | **769 passed 全绿（含 Neo4j/PG 集成，服务需在线；2026-11-21 实跑：675→680 为 ag-010 修复 +5 契约例、680→682 为 P1-8 uvicorn+TCP SSE 回归 +2、682→706 为 NIGHT-008 level +17 与 NIGHT-014 退出码 +7、706→717 为 ingest .txt 直入 +11，语料入库轮收在 719；2026-11-22 白班轮 719→733 为 +14：corpus_note 注记 3、FAQ URL 列 5、dry-run url= 2、快照命名 golden 段 4——NIGHT-039 全量实跑复核；2026-11-22 晚轮 733→747 为 NIGHT-042 烘焙/集合回归 +14、747→755 为 NIGHT-045 口径与 sparse 告警 +8；2026-11-22 夜轮 755→760 为 NIGHT-046 +5、760→766 为 NIGHT-050 语料去重 +6——当前工作区实跑复核；766→769 为 NIGHT-054 快照 env 补 collection +3（agent 1 + rag 2）——769 经 collect-only 复核计数（NIGHT-055），全绿口径出自 NIGHT-054 提交 57c803e）**；测试目录=源码目录一条规则 | `cd backend && uv run pytest -q` |
+| 后端测试 | **765 passed 全绿（含 Neo4j/PG 集成，服务需在线；2026-11-21 实跑：675→680 为 ag-010 修复 +5 契约例、680→682 为 P1-8 uvicorn+TCP SSE 回归 +2、682→706 为 NIGHT-008 level +17 与 NIGHT-014 退出码 +7、706→717 为 ingest .txt 直入 +11，语料入库轮收在 719；2026-11-22 白班轮 719→733 为 +14：corpus_note 注记 3、FAQ URL 列 5、dry-run url= 2、快照命名 golden 段 4——NIGHT-039 全量实跑复核；2026-11-22 晚轮 733→747 为 NIGHT-042 烘焙/集合回归 +14、747→755 为 NIGHT-045 口径与 sparse 告警 +8；2026-11-22 夜轮 755→760 为 NIGHT-046 +5、760→766 为 NIGHT-050 语料去重 +6——当前工作区实跑复核；766→769 为 NIGHT-054 快照 env 补 collection +3（agent 1 + rag 2）——769 经 collect-only 复核计数（NIGHT-055），全绿口径出自 NIGHT-054 提交 57c803e；**769→765 为 2026-11-26 删除深度思考特性 −4 例**（3 例 loop 思考流 + 1 例 llm 双流解析），collect-only 实核）**；测试目录=源码目录一条规则 | `cd backend && uv run pytest -q` |
 | 分层守卫 | `tests/test_layering.py` **R1-R11** 全部空集（永久护栏）+ 每条规则「能红」自检 | `pytest tests/test_layering.py -q` |
 | 类型检查 | pyrefly **49 条存量冻结基线（pyrefly-baseline.json），0 new**（bad-override ×5 + missing-attribute ×3 已清零，余为 psycopg 行类型噪音；2026-11-21 复核 0 new） | `uv run --with pyrefly pyrefly check src` |
 | 前端类型 | 绿（**Vite + React 19 + Tailwind 4**，`react-router-dom` 五路由；`npm run build` 通过；2026-11-21 typecheck+build 绿，主 chunk 501.62 kB 体积警告已登记 backlog，非门禁） | `cd frontend && npm run build` |
@@ -34,7 +34,7 @@
 
 | 项 | 性质 | 说明 |
 |---|---|---|
-| v2.3 双通道付费验收 | ✅ 2026-11-15 三 PASS | 文档图 auto→OCR（PaddleOCR-VL-1.5 原件逐字提取，编号/金额全对）、图表图 auto→describe（远端多模态 Qwen3.8-27B 结构化描述准确）、带图提问 3.8s 直答并引用 BZGY2023CG141 与 ¥12,500,000.00；过程与教训见开发日志 11-15 行。**vision 槽位现为用户定版远端多模态 Qwen3.8-27B（llama.cpp，.env 模型 id 未变）**；OCR=SiliconFlow PaddleOCR-VL-1.5 |
+| v2.3 双通道付费验收 | ✅ 2026-11-15 三 PASS | 文档图 auto→OCR（PaddleOCR-VL-1.5 原件逐字提取，编号/金额全对）、图表图 auto→describe（远端多模态 Qwen3.8-27B 结构化描述准确）、带图提问 3.8s 直答并引用 BZGY2023CG141 与 ¥12,500,000.00；过程与教训见开发日志 11-15 行。**vision 槽位现为用户定版远端多模态 `Qwen3.8-Flash-Next`（llama.cpp，2026-11-27 用户改 .env 模型 id，此前 `Qwen3.8-27B`；以端点 `/v1/models` 实际 id 为准）**；OCR=SiliconFlow PaddleOCR-VL-1.5 |
 | 会话回放 + UI 输入条轮 | ✅ 2026-11-15 | 会话落库 **schema_v 2**：assistant item 附 done 收尾结构+ts，刷新后来源/工具/图表/耗时/trace 全回放（f36ea36；v1 旧行兼容=仅正文；load_history 投影二元防漏进上下文；真机三态验证过）。UI 输入条扁平化+多行自动长高封顶 128px+右侧按钮纵向叠放+退出登录明确按钮（0378692/c123eb3） |
 | CI / 私有远端 | P0 工程化（用户拍板：以后再弄） | `ci.yml` 已扩为五 job（后端测试 / 分层守卫+pyrefly 基线 / 文档机械审计 / e2e 断言器变异 / 前端类型+构建）；**新仓 `git remote -v` 为空——Actions 从未触发**。建私有库后 `git remote add origin <url> && git push origin main --tags`，再点一次 CI |
 | agent 评测快照重跑 | ✅ 2026-11-15 三轮收口 | ①扩例后首跑 30/33=0.909（`agent_20261115_fbecc16_Qwen3.8-27B.json`）；②graph 描述强化（82cc77f）后 33/33=1.0（`agent_20261115_82cc77f_deepseek-flash.json`）；③**审计修复轮**（澄清工具注册 f3442a0 + 图谱 Cypher 修复 17e595e）后重跑 **33/33=1.0**（`agent_20261115_7c34b81_deepseek-flash.json`）——澄清例首次真实走 ask_clarification 工具、图谱 entity 过滤/均价在真实图谱可用（免费探针验证：医院过滤/空调均价 21,184 元/180 项目）。三轮快照名均嵌 JUDGE_MODEL 指纹（用户改过判分模型名），agent 模式均未调判分 |
@@ -82,7 +82,7 @@
 
 - [ ] `git status` 干净；`git log --oneline -12` 覆盖审计修复 WP0-WP4 轮次（每轮独立 commit）
 - [ ] `bash deploy/start.sh` 后 `/api/health` 六组件全 ok
-- [ ] `cd backend && uv run pytest -q` → 769 passed（服务在线；离线时 Neo4j/PG 集成 skip 属预期并如实记录）
+- [ ] `cd backend && uv run pytest -q` → 765 passed（服务在线；离线时 Neo4j/PG 集成 skip 属预期并如实记录）
 - [ ] `cd frontend && npm run build` 绿（五路由预渲染）
 - [ ] `bash deploy/e2e-chat.sh --mutation-check` PASS（免费）；真跑三走向属付费动作（跑前告知用户）
 - [ ] `pytest tests/test_layering.py` 3 passed（分层守卫全绿；allowlist 应全空集）
