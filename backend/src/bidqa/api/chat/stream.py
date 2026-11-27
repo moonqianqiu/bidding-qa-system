@@ -33,6 +33,60 @@ from bidqa.errors import EC_NOT_FOUND, EC_SOURCE_DEGRADED, error_body
 router = APIRouter()
 
 
+def _guard(payload: ChatStreamRequest, request: Request, settings: Any, note) -> tuple[Any, Any]:
+    """前置闸门（顺序即契约）：429 限流 → 4091 幂等 → 游客锁档 → 5031 可用性 → 4041 归属。
+
+    返回 `(错误响应 or None, 有效 provider)`——错误非空时调用方直接返回它。
+    纯搬移自 `chat_stream`（2026-11-27 可读性拆分）：判定顺序、状态码、计数时机不变。
+    """
+    identity = getattr(request.state, "identity", None)
+    # 429 限流（B4；被限流请求不进入任何评测埋点；游客走独立更严配额桶）
+    limiter, bucket = rate_identity(request, settings)
+    allowed, retry_after = limiter.check(bucket)
+    if not allowed:
+        note(429)
+        return rate_limited_429(retry_after), None
+    # 4091 幂等（client_msg_id 60s 去重窗口；重试必须换新键；owner 分域防跨用户误撞）
+    owner = (identity.token or identity.user_id or "anon") if identity else "anon"
+    if (conflict := check_client_msg_id(payload.client_msg_id, owner=owner)) is not None:
+        note(409)
+        return JSONResponse(status_code=409,
+                            content=error_body(4091, conflict["message"],
+                                               detail=conflict["detail"])), None
+
+    # P1-27（审计）：游客锁默认档——provider 请求参数对游客一律忽略（localStorage
+    # 偏好曾绕过 UI 锁直传更贵命名档）。服务端是门禁真源；可用性检查也按有效档。
+    is_guest = bool(identity and identity.role == ROLE_GUEST)
+    effective_provider = None if is_guest else payload.provider
+
+    # 前置可用性检查：该 provider 实际会用的聊天客户端缺失 → HTTP 5031
+    # （口径与 worker 主路径一致：缺省/未知 provider 回主槽位；只配命名档不再误 5031）
+    if not chat_available(effective_provider):
+        note(503)
+        return degraded_503("chat: 核心槽位未配置"), None
+
+    # 会话归属前置校验（审计 P1-1）：登录用户传他人会话 id 一律 4041——不把他人
+    # messages/summary 注入模型上下文，也不把回答写进他人会话。口径复用
+    # api/conversations._scope（同一可见性只该有一套判据）；**存在但不可见=越权
+    # 404，不存在=新建放行**（两段查询区分，避免误杀新会话首问）。
+    if payload.conversation_id and identity is not None and identity.user_id:
+        if not is_uuid(payload.conversation_id):
+            note(404)
+            return JSONResponse(status_code=404,
+                                content=error_body(EC_NOT_FOUND, "资源不存在")), None
+        from bidqa.application.chat import worker as worker_mod  # 与落库同源工厂（测试同缝）
+        store = worker_mod.build_conversation_store()
+        if store is not None:  # PG 不可用：跳过校验（问答能力型降级语义，与落库一致）
+            viewer, machine = _scope(request)
+            if store.get_conversation(payload.conversation_id, viewer_user_id=viewer,
+                                      machine_domain=machine) is None \
+                    and store.get_conversation(payload.conversation_id) is not None:
+                note(404)
+                return JSONResponse(status_code=404,
+                                    content=error_body(EC_NOT_FOUND, "资源不存在")), None
+    return None, effective_provider
+
+
 @router.post("/api/chat/stream")
 def chat_stream(payload: ChatStreamRequest, request: Request,
                 settings: Any = Depends(get_settings)) -> Any:
@@ -43,50 +97,9 @@ def chat_stream(payload: ChatStreamRequest, request: Request,
         note_request("/api/chat/stream", status)  # P2-5：按真实状态码计数（原写死 200 且在判定前调用）
 
     identity = getattr(request.state, "identity", None)
-    # 429 限流（B4；被限流请求不进入任何评测埋点；游客走独立更严配额桶）
-    limiter, bucket = rate_identity(request, settings)
-    allowed, retry_after = limiter.check(bucket)
-    if not allowed:
-        _note(429)
-        return rate_limited_429(retry_after)
-    # 4091 幂等（client_msg_id 60s 去重窗口；重试必须换新键；owner 分域防跨用户误撞）
-    owner = (identity.token or identity.user_id or "anon") if identity else "anon"
-    if (conflict := check_client_msg_id(payload.client_msg_id, owner=owner)) is not None:
-        _note(409)
-        return JSONResponse(status_code=409,
-                            content=error_body(4091, conflict["message"],
-                                               detail=conflict["detail"]))
-
-    # P1-27（审计）：游客锁默认档——provider 请求参数对游客一律忽略（localStorage
-    # 偏好曾绕过 UI 锁直传更贵命名档）。服务端是门禁真源；可用性检查也按有效档。
-    is_guest = bool(identity and identity.role == ROLE_GUEST)
-    effective_provider = None if is_guest else payload.provider
-
-    # 前置可用性检查：该 provider 实际会用的聊天客户端缺失 → HTTP 5031
-    # （口径与 worker 主路径一致：缺省/未知 provider 回主槽位；只配命名档不再误 5031）
-    if not chat_available(effective_provider):
-        _note(503)
-        return degraded_503("chat: 核心槽位未配置")
-
-    # 会话归属前置校验（审计 P1-1）：登录用户传他人会话 id 一律 4041——不把他人
-    # messages/summary 注入模型上下文，也不把回答写进他人会话。口径复用
-    # api/conversations._scope（同一可见性只该有一套判据）；**存在但不可见=越权
-    # 404，不存在=新建放行**（两段查询区分，避免误杀新会话首问）。
-    if payload.conversation_id and identity is not None and identity.user_id:
-        if not is_uuid(payload.conversation_id):
-            _note(404)
-            return JSONResponse(status_code=404,
-                                content=error_body(EC_NOT_FOUND, "资源不存在"))
-        from bidqa.application.chat import worker as worker_mod  # 与落库同源工厂（测试同缝）
-        store = worker_mod.build_conversation_store()
-        if store is not None:  # PG 不可用：跳过校验（问答能力型降级语义，与落库一致）
-            viewer, machine = _scope(request)
-            if store.get_conversation(payload.conversation_id, viewer_user_id=viewer,
-                                      machine_domain=machine) is None \
-                    and store.get_conversation(payload.conversation_id) is not None:
-                _note(404)
-                return JSONResponse(status_code=404,
-                                    content=error_body(EC_NOT_FOUND, "资源不存在"))
+    guard_error, effective_provider = _guard(payload, request, settings, _note)
+    if guard_error is not None:
+        return guard_error
     from bidqa.application.chat.worker import ChatJob, ChatJobError, run_chat_job
 
     _note(200)

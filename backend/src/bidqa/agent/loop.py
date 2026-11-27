@@ -93,32 +93,16 @@ class AgentLoop:
         result = LoopResult(answer="")
         names = self.registry.names()
 
-        mounted = mount_tools(self.registry, web_enabled=web_enabled, first_round=first_round)
-        underq = first_round and is_underqualified(question)
-        skill_text = skills_mod.skill_text_for(  # C9 零往返（一层点名/二层指代回看）
-            question, skills_mod.get_skills(), history=history)
-        # WP5a Plan-and-Solve：复合问题取数前一次规划（主模型槽位）。
-        # 开关关/简单问题/澄清判据命中=零调用；规划失败=[] 降级为无计划，绝不阻塞回答。
-        # WP5b：仅实际发起规划调用前发「规划中」阶段（开关关/未命中=零事件，前端阶段条兼容旧名）。
-        plan_steps: list[str] = []
-        if plan_enabled and not underq and should_plan(question, history_turns=len(history or [])):
-            events("status", {"stage": "规划中"})
-            plan_steps = build_plan(chat=self.chat, question=question)
-            result.plan_steps = plan_steps
-        messages: list[dict] = [{
-            "role": "system",
-            "content": build_system_prompt(
-                tool_table=mounted.prompt_table(), first_round=first_round,
-                qualified=not underq, summary_text=summary_text, lang=lang,
-                skill_text=skill_text, plan_steps=plan_steps),
-        }, *(history or []), {"role": "user", "content": question}]
+        mounted, messages, underq = self._prepare(
+            result, question, history=history, summary_text=summary_text,
+            web_enabled=web_enabled, first_round=first_round, lang=lang,
+            plan_enabled=plan_enabled, events=events)
 
         # ── C5 澄清闸门：首轮 + 无限定条件数字题 → 仅追问（不检索不生成）──
         if underq:
             return self._clarify_path(messages, mounted, result, events, t0, lang=lang)
 
         rounds = 0
-        reflected = False  # WP5a：本轮（一次问答）最多 1 次「补查」触发
         reflect_checked = False  # WP5a：自检本身也只做 1 次（need_more=false 不重复烧调用）
         while rounds < MAX_ROUNDS:
             rounds += 1
@@ -129,53 +113,13 @@ class AgentLoop:
                         f"已进行 {rounds - 1} 轮取数，最多还剩 {MAX_ROUNDS - rounds} 轮。"
                         "除非缺少关键维度数据，否则请基于已有结果直接作答。"})
                 events("status", {"stage": "分析中"})
-                # 真流式轮次（C6）：content 增量实时下发；
-                # 若流末出现 tool_calls，说明已流的是伴随文本 → reset 清空（前端契约已支持）。
-                content_parts: list[str] = []
-                tc_acc: dict[int, dict] = {}
-                # WP3：LLM 调用 span（model/round 白名单元数据；outcome 流末回填）
-                with span("llm.chat_stream", model=getattr(self.chat, "model", ""),
-                          round=rounds) as llm_span:
-                    for kind, payload in self.chat.chat_stream_round(
-                            messages, mounted.openai_schemas(), temperature=self.temperature):
-                        if kind == "content":
-                            content_parts.append(payload)
-                            events("token", {"text": payload})
-                        else:  # ("tool", (index, id, name, args片段))
-                            index, tc_id, name, frag = payload
-                            entry = tc_acc.setdefault(index, {"id": tc_id or "", "name": name or "",
-                                                              "arguments": ""})
-                            if tc_id:
-                                entry["id"] = tc_id
-                            if name:
-                                entry["name"] = name
-                            if frag:
-                                entry["arguments"] += frag
-                    set_attr(llm_span, "outcome", "tool_calls" if tc_acc else "text")
-                if tc_acc:
-                    if any(content_parts):  # 伴随文本不是最终回答 → 清空已流正文
-                        events("reset", {"reason": "tool_round_preamble"})
-                    calls = []
-                    for _, v in sorted(tc_acc.items()):
-                        try:
-                            args = json.loads(v["arguments"]) if v["arguments"] else {}
-                        except json.JSONDecodeError:
-                            args = {"_raw": v["arguments"]}
-                        calls.append((v["id"], v["name"], args))
-                    msg = {"role": "assistant",
-                           "content": "".join(content_parts) or None,
-                           "tool_calls": [{"id": cid, "type": "function",
-                                           "function": {"name": n,
-                                                        # OpenAI 协议：arguments 必须是 JSON 字符串
-                                                        # （回传对象会被 SenseNova 400 invalid arguments）
-                                                        "arguments": json.dumps(a, ensure_ascii=False)}}
-                                          for cid, n, a in calls]}
-                else:
-                    text = "".join(content_parts)
-                    return self._finalize(text, messages, names, result, rounds, events,
+                kind, payload_a, payload_b = self._stream_round(
+                    messages, mounted, events, rounds)
+                if kind == "final":  # 本轮没调工具 → 正文即最终回答（已真流式）
+                    return self._finalize(payload_a, messages, names, result, rounds, events,
                                           t0, mounted=mounted,
                                           already_streamed=True, lang=lang)
-
+                msg, calls = payload_a, payload_b
                 result.tool_called = True
                 if not result.first_tool:
                     result.first_tool = calls[0][1]
@@ -196,33 +140,135 @@ class AgentLoop:
                     messages.append(out.as_tool_message(tool_call_id=call_id))
 
                 # WP5a Reflection（证据自检）：工具取数后、最终作答前恰 1 次
-                # （need_more=false 也不重复自检——每轮一次会把成本放大三倍）；
-                # 不足且未触顶 → 注入补查提示继续循环（不做答案后重写）。
-                # 开关关/无工具轮/已自检/触顶=零调用；自检失败=不补查，绝不阻塞。
-                if reflect_enabled and not reflect_checked and rounds < MAX_ROUNDS:
-                    reflect_checked = True
-                    # WP5b：仅实际发起自检调用前发「自检中」（下一轮「分析中」自然接续）
-                    events("status", {"stage": "自检中"})
-                    need_more, hint = reflect_on_evidence(
-                        chat=self.chat, question=question,
-                        observations_summary=summarize_observations(outcomes))
-                    if need_more and hint:
-                        reflected = True
-                        result.reflected = True
-                        messages.append({"role": "system", "content":
-                                         REFLECT_HINT_SECTION.format(hint=hint)})
+                reflect_checked = self._maybe_reflect(
+                    result, question, outcomes, messages, events, rounds,
+                    enabled=reflect_enabled, checked=reflect_checked)
 
         # ── 触顶强制收口（C3：基于已有结果直接作答；真流式）──
+        return self._hit_cap(messages, mounted, names, result, events, t0, rounds, lang)
+
+    # ── 内部阶段 ──
+    def _maybe_reflect(self, result: LoopResult, question: str, outcomes: list[Any],
+                       messages: list[dict], events: EventFn, rounds: int, *,
+                       enabled: bool, checked: bool) -> bool:
+        """WP5a Reflection（证据自检）：工具取数后、最终作答前恰 1 次。
+
+        开关关 / 已自检过 / 已到末轮 → 直接返回，零调用零事件（每轮都自检会把成本
+        放大三倍）；`need_more=false` 同样不重复自检。不足且有 hint → 注入补查提示
+        继续循环（不做答案后重写）。自检失败=不补查，绝不阻塞回答。
+        返回更新后的「是否已自检」标记。纯搬移自 `run`（2026-11-27 可读性拆分）。
+        """
+        if not (enabled and not checked and rounds < MAX_ROUNDS):
+            return checked
+        # WP5b：仅实际发起自检调用前发「自检中」（下一轮「分析中」自然接续）
+        events("status", {"stage": "自检中"})
+        need_more, hint = reflect_on_evidence(
+            chat=self.chat, question=question,
+            observations_summary=summarize_observations(outcomes))
+        if need_more and hint:
+            result.reflected = True
+            messages.append({"role": "system", "content":
+                             REFLECT_HINT_SECTION.format(hint=hint)})
+        return True
+
+    def _hit_cap(self, messages: list[dict], mounted: ToolRegistry, names: set[str],
+                 result: LoopResult, events: EventFn, t0: float, rounds: int,
+                 lang: str) -> LoopResult:
+        """轮次用尽（C3）：注入收口提示 → 无工具强制生成 → 收尾。纯搬移自 `run`。"""
         result.hit_cap = True
         result.rounds = rounds
         messages.append({"role": "system", "content": HIT_CAP_SECTION})
         events("status", {"stage": "生成中"})
         text = self._stream_plain(messages, events)
         return self._finalize(text, messages, names, result, rounds, events, t0,
-                              mounted=mounted,
-                              already_streamed=True, lang=lang)
+                              mounted=mounted, already_streamed=True, lang=lang)
 
-    # ── 内部阶段 ──
+    def _prepare(self, result: LoopResult, question: str, *, history: list[dict] | None,
+                 summary_text: str | None, web_enabled: bool, first_round: bool,
+                 lang: str, plan_enabled: bool, events: EventFn
+                 ) -> tuple[ToolRegistry, list[dict], bool]:
+        """开跑前的确定性准备：挂载工具 → 判澄清 → 技能匹配 → 计划 → 组装 messages。
+
+        纯搬移自 `run`（2026-11-27 可读性拆分，行为与事件顺序不变）：
+        返回 (mounted, messages, underq)；计划步写入 result.plan_steps。
+        """
+        mounted = mount_tools(self.registry, web_enabled=web_enabled, first_round=first_round)
+        underq = first_round and is_underqualified(question)
+        skill_text = skills_mod.skill_text_for(  # C9 零往返（一层点名/二层指代回看）
+            question, skills_mod.get_skills(), history=history)
+        # WP5a Plan-and-Solve：复合问题取数前一次规划（主模型槽位）。
+        # 开关关/简单问题/澄清判据命中=零调用；规划失败=[] 降级为无计划，绝不阻塞回答。
+        # WP5b：仅实际发起规划调用前发「规划中」阶段（开关关/未命中=零事件，前端阶段条兼容旧名）。
+        plan_steps: list[str] = []
+        if plan_enabled and not underq and should_plan(question,
+                                                      history_turns=len(history or [])):
+            events("status", {"stage": "规划中"})
+            plan_steps = build_plan(chat=self.chat, question=question)
+            result.plan_steps = plan_steps
+        messages: list[dict] = [{
+            "role": "system",
+            "content": build_system_prompt(
+                tool_table=mounted.prompt_table(), first_round=first_round,
+                qualified=not underq, summary_text=summary_text, lang=lang,
+                skill_text=skill_text, plan_steps=plan_steps),
+        }, *(history or []), {"role": "user", "content": question}]
+        return mounted, messages, underq
+
+    def _stream_round(self, messages: list[dict], mounted: ToolRegistry,
+                      events: EventFn, rounds: int
+                      ) -> tuple[str, Any, Any]:
+        """跑一轮流式生成，返回两种形态之一：
+
+        - `("final", 正文, None)`：本轮没有 tool_calls → 正文已真流式下发，直接收尾；
+        - `("calls", assistant_msg, calls)`：有 tool_calls → 伴随文本先 reset 清空，
+          返回可回填的 assistant 消息与 `[(id, name, args)]`。
+
+        纯搬移自 `run`（2026-11-27 可读性拆分）：真流式（C6）、tool_calls 累积、
+        span outcome 回填、OpenAI 协议要求的 arguments 字符串化，语义与顺序不变。
+        """
+        content_parts: list[str] = []
+        tc_acc: dict[int, dict] = {}
+        # WP3：LLM 调用 span（model/round 白名单元数据；outcome 流末回填）
+        with span("llm.chat_stream", model=getattr(self.chat, "model", ""),
+                  round=rounds) as llm_span:
+            for kind, payload in self.chat.chat_stream_round(
+                    messages, mounted.openai_schemas(), temperature=self.temperature):
+                if kind == "content":
+                    content_parts.append(payload)
+                    events("token", {"text": payload})
+                else:  # ("tool", (index, id, name, args片段))
+                    index, tc_id, name, frag = payload
+                    entry = tc_acc.setdefault(index, {"id": tc_id or "", "name": name or "",
+                                                      "arguments": ""})
+                    if tc_id:
+                        entry["id"] = tc_id
+                    if name:
+                        entry["name"] = name
+                    if frag:
+                        entry["arguments"] += frag
+            set_attr(llm_span, "outcome", "tool_calls" if tc_acc else "text")
+
+        if not tc_acc:
+            return "final", "".join(content_parts), None
+        if any(content_parts):  # 伴随文本不是最终回答 → 清空已流正文
+            events("reset", {"reason": "tool_round_preamble"})
+        calls = []
+        for _, v in sorted(tc_acc.items()):
+            try:
+                args = json.loads(v["arguments"]) if v["arguments"] else {}
+            except json.JSONDecodeError:
+                args = {"_raw": v["arguments"]}
+            calls.append((v["id"], v["name"], args))
+        msg = {"role": "assistant",
+               "content": "".join(content_parts) or None,
+               "tool_calls": [{"id": cid, "type": "function",
+                               "function": {"name": n,
+                                            # OpenAI 协议：arguments 必须是 JSON 字符串
+                                            # （回传对象会被 SenseNova 400 invalid arguments）
+                                            "arguments": json.dumps(a, ensure_ascii=False)}}
+                              for cid, n, a in calls]}
+        return "calls", msg, calls
+
     def _clarify_path(self, messages: list[dict], mounted: ToolRegistry,
                       result: LoopResult, events: EventFn, t0: float,
                       lang: str = "zh") -> LoopResult:

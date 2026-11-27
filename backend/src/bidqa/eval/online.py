@@ -120,8 +120,8 @@ class OnlineEval:
                 self._stats["down_feedback"] += 1
             self._judge_async("feedback", {"question": question, "answer": answer,
                                            "sources": sources, "trace_id": trace_id})
-        except Exception:
-            pass
+        except Exception as exc:  # 评测绝不拖垮主路径；但留一行 WARNING，排障时不至于瞎
+            logger.warning("online feedback hook failed: %s", type(exc).__name__)
 
     # ── 忠实度单维（复用 G2 判分槽位 + 缓存） ──
 
@@ -259,8 +259,8 @@ def _merge_judge_cache(settings: Any, cache: dict) -> None:
                 existing = json.loads(path.read_text(encoding="utf-8"))
             existing.update(cache)
             atomic_write_json(path, existing)
-    except Exception:
-        pass
+    except Exception as exc:  # 缓存写盘失败只影响下一轮命中，不影响本次判分
+        logger.warning("judge cache write failed: %s", type(exc).__name__)
 
 
 def pick_sample(rate: float) -> bool:
