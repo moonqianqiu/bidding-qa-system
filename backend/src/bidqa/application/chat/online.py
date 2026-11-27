@@ -13,7 +13,7 @@ from bidqa.eval.online import get_online, pick_sample
 
 
 def record_chat_done(settings: Any, *, question: str, provider: str | None,
-                     web_enabled: bool, thinking_enabled: bool, result: Any,
+                     web_enabled: bool, result: Any,
                      trace_id: str, elapsed_ms: int) -> None:
     """done 收尾埋点：行为全量免费；采样率>0 时抽中轮附带正文判分。
 
@@ -26,7 +26,7 @@ def record_chat_done(settings: Any, *, question: str, provider: str | None,
                       "sources": list(result.sources or []), "trace_id": trace_id}
         get_online().record_done(
             provider=provider or "", web_enabled=web_enabled,
-            thinking_enabled=thinking_enabled, rounds=int(result.rounds or 0),
+            rounds=int(result.rounds or 0),
             tool_name=str(result.first_tool or ""), hit_cap=bool(result.hit_cap),
             clarify=bool(result.clarify), degraded=bool(result.degraded),
             elapsed_ms=elapsed_ms, sample=sample, settings=settings)

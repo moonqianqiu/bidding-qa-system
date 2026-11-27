@@ -66,7 +66,7 @@ class OnlineEval:
 
     # ── 行为事件（全量免费，无正文） ──
 
-    def record_done(self, *, provider: str, web_enabled: bool, thinking_enabled: bool,
+    def record_done(self, *, provider: str, web_enabled: bool,
                     rounds: int, tool_name: str, hit_cap: bool, clarify: bool,
                     degraded: bool, elapsed_ms: int, sample: dict | None,
                     settings: Any | None = None) -> None:
@@ -79,7 +79,7 @@ class OnlineEval:
             if not resolved.ONLINE_EVAL_ENABLED:
                 return
             event = {"ts": time.strftime("%H:%M:%S"), "provider": provider,
-                     "web": web_enabled, "thinking": thinking_enabled,
+                     "web": web_enabled,
                      "rounds": rounds, "tool": tool_name, "hit_cap": hit_cap,
                      "clarify": clarify, "degraded": degraded, "elapsed_ms": elapsed_ms}
             with self._lock:

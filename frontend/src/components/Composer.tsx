@@ -1,6 +1,6 @@
 "use client";
 
-// A3 输入区：IME 组词防误发 + 联网/深度思考/按文档解析开关 + 示例问题点击直发。
+// A3 输入区：IME 组词防误发 + 联网/按文档解析开关 + 示例问题点击直发。
 // 深浅色/语言收进设置对话框，入口在侧栏左下角（用户指定布局，不放输入区）。
 // 图片上传（v2.3 双通道）：选图只建档、发送时才解析（useImageAttachment）；
 // 「+」仅 vision 就绪时显示（capabilities.vision），按文档解析开关仅 OCR 就绪时显示。
@@ -18,14 +18,12 @@ export default function Composer({
   disabled,
   webEnabled,
   webReady,
-  thinkingEnabled,
   visionReady,
   visionOcrReady,
   attachment,
   preparing,
   docMode,
   onToggleWeb,
-  onToggleThinking,
   onToggleDocMode,
   onPickFile,
   onRemoveAttachment,
@@ -36,14 +34,12 @@ export default function Composer({
   disabled?: boolean;
   webEnabled: boolean;
   webReady: boolean;
-  thinkingEnabled: boolean;
   visionReady: boolean;
   visionOcrReady: boolean;
   attachment: Attachment | null;
   preparing: boolean;
   docMode: DocMode;
   onToggleWeb: () => void;
-  onToggleThinking: () => void;
   onToggleDocMode: () => void;
   onPickFile: (file: File) => void;
   onRemoveAttachment: () => void;
@@ -190,7 +186,6 @@ export default function Composer({
         </div>
         <div className="mt-1.5 flex items-center gap-3 px-1 text-[11px]">
           {webReady && <Toggle label={t.webSearch} on={webEnabled} onChange={onToggleWeb} />}
-          <Toggle label={t.deepThink} on={thinkingEnabled} onChange={onToggleThinking} />
           {attachment && visionOcrReady && (
             <Toggle
               label={t.parseAsDoc}

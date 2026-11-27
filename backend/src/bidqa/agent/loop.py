@@ -6,9 +6,7 @@ C4 防泄漏：最终文本命中 4 类规则任一 → emit reset → 兜底解
 → 否则重生成一次 → 仍泄漏则净化保底。
 C5 澄清闸门：首轮 + 限定条件判据（agent/clarify.py）命中 → 仅追问不检索不生成；
 模型不配合时用固定话术兜底（量化验收：无限定条件数字题 100% 触发）。
-C6 最终生成：常规路径取循环自然产出的文本（单 token 事件下发，省一次调用）；
-深度思考开启时用思考模型重新流式生成（thinking 与正文分流，正文空时思考兜底；
-契约要求 thinking* 先于 token*，故思考增量先缓冲后统一下发）。
+C6 最终生成：常规路径取循环自然产出的文本（单 token 事件下发，省一次调用）。
 WP5a：Plan-and-Solve（复合问题取数前一次规划，计划入 system prompt；agent/plan.py）
 + Reflection 证据自检（工具取数后、最终作答前恰 1 次，不足且有剩余轮次注入
 补查提示；agent/reflect.py）。两者开关可控（run 的 plan_enabled/reflect_enabled，
@@ -87,7 +85,6 @@ class AgentLoop:
     # ── 对外入口 ──
     def run(self, question: str, *, history: list[dict] | None = None,
             summary_text: str | None = None, web_enabled: bool = False,
-            thinking: bool = False, thinking_model: str = "",
             first_round: bool = True, on_event: EventFn | None = None,
             lang: str = "zh", plan_enabled: bool = False,
             reflect_enabled: bool = False) -> LoopResult:
@@ -132,9 +129,8 @@ class AgentLoop:
                         f"已进行 {rounds - 1} 轮取数，最多还剩 {MAX_ROUNDS - rounds} 轮。"
                         "除非缺少关键维度数据，否则请基于已有结果直接作答。"})
                 events("status", {"stage": "分析中"})
-                # 真流式轮次（C6）：content 增量实时下发（thinking 模式下草稿会被重写，抑制直播）；
+                # 真流式轮次（C6）：content 增量实时下发；
                 # 若流末出现 tool_calls，说明已流的是伴随文本 → reset 清空（前端契约已支持）。
-                live = not (thinking and thinking_model)
                 content_parts: list[str] = []
                 tc_acc: dict[int, dict] = {}
                 # WP3：LLM 调用 span（model/round 白名单元数据；outcome 流末回填）
@@ -144,8 +140,7 @@ class AgentLoop:
                             messages, mounted.openai_schemas(), temperature=self.temperature):
                         if kind == "content":
                             content_parts.append(payload)
-                            if live:
-                                events("token", {"text": payload})
+                            events("token", {"text": payload})
                         else:  # ("tool", (index, id, name, args片段))
                             index, tc_id, name, frag = payload
                             entry = tc_acc.setdefault(index, {"id": tc_id or "", "name": name or "",
@@ -158,7 +153,7 @@ class AgentLoop:
                                 entry["arguments"] += frag
                     set_attr(llm_span, "outcome", "tool_calls" if tc_acc else "text")
                 if tc_acc:
-                    if live and any(content_parts):  # 伴随文本不是最终回答 → 清空已流正文
+                    if any(content_parts):  # 伴随文本不是最终回答 → 清空已流正文
                         events("reset", {"reason": "tool_round_preamble"})
                     calls = []
                     for _, v in sorted(tc_acc.items()):
@@ -179,8 +174,7 @@ class AgentLoop:
                     text = "".join(content_parts)
                     return self._finalize(text, messages, names, result, rounds, events,
                                           t0, mounted=mounted,
-                                          thinking=thinking, thinking_model=thinking_model,
-                                          already_streamed=live, lang=lang)
+                                          already_streamed=True, lang=lang)
 
                 result.tool_called = True
                 if not result.first_tool:
@@ -218,21 +212,15 @@ class AgentLoop:
                         messages.append({"role": "system", "content":
                                          REFLECT_HINT_SECTION.format(hint=hint)})
 
-        # ── 触顶强制收口（C3：基于已有结果直接作答；真流式，thinking 下抑制直播）──
+        # ── 触顶强制收口（C3：基于已有结果直接作答；真流式）──
         result.hit_cap = True
         result.rounds = rounds
         messages.append({"role": "system", "content": HIT_CAP_SECTION})
         events("status", {"stage": "生成中"})
-        if thinking and thinking_model:
-            text = str(self.chat.chat(messages, temperature=self.temperature))
-            already_streamed = False
-        else:
-            text = self._stream_plain(messages, events)
-            already_streamed = True
+        text = self._stream_plain(messages, events)
         return self._finalize(text, messages, names, result, rounds, events, t0,
                               mounted=mounted,
-                              thinking=thinking, thinking_model=thinking_model,
-                              already_streamed=already_streamed, lang=lang)
+                              already_streamed=True, lang=lang)
 
     # ── 内部阶段 ──
     def _clarify_path(self, messages: list[dict], mounted: ToolRegistry,
@@ -299,7 +287,7 @@ class AgentLoop:
 
     def _finalize(self, text: str, messages: list[dict], names: list[str],
                   result: LoopResult, rounds: int, events: EventFn, t0: float,
-                  *, mounted: ToolRegistry, thinking: bool, thinking_model: str,
+                  *, mounted: ToolRegistry,
                   already_streamed: bool = False, lang: str = "zh") -> LoopResult:
         """C4 泄漏闸 + C6 最终产出。already_streamed=正文已随流下发（勿重复发）。
         mounted=本会话挂载子集（C2）：泄漏恢复的执行门与续写 tools 都以它为口径——
@@ -342,43 +330,7 @@ class AgentLoop:
                     result.degraded.append("leak_sanitized")
         result.answer = text
 
-        # C6 深度思考：思考模型重新流式生成（thinking* 先于 token*，缓冲后下发）
-        if thinking and thinking_model:
-            if already_streamed and not leaked_at:  # 深度思考会重写正文 → 先清空
-                events("reset", {"reason": "thinking_regen"})
-            events("status", {"stage": "深度思考"})
-            thinking_buf: list[str] = []
-            content_buf: list[str] = []
-            try:
-                for kind, chunk in self.chat.chat_stream_thinking(
-                        messages, thinking_model, temperature=self.temperature):
-                    if kind == "thinking":
-                        thinking_buf.append(chunk)
-                    else:
-                        content_buf.append(chunk)
-            except Exception as exc:
-                result.degraded.append(f"thinking_fallback: {exc}")
-            regenerated = bool(content_buf or thinking_buf)
-            if content_buf:  # 正文空时思考兜底（C6）
-                body = "".join(content_buf)
-            elif thinking_buf:
-                body = "".join(thinking_buf)
-                result.degraded.append("thinking_as_body")
-            else:
-                body = text
-                # P1-13：主循环正文在 thinking 模式下被抑制直播（live=False），思考流
-                # 又为空 → 此刻正文从未下发，必须补发（原 body is text 跳过 → SSE 端
-                # 零正文只落库）。口径与非思考分支一致（未流或泄漏 reset 后都补发）。
-                if not already_streamed or leaked_at:
-                    for chunk in _chunk(body):
-                        events("token", {"text": chunk})
-            if regenerated:
-                for chunk in thinking_buf:
-                    events("thinking", {"text": chunk})
-                for chunk in _chunk(body):
-                    events("token", {"text": chunk})
-            result.answer = body
-        elif not already_streamed or leaked_at:
+        if not already_streamed or leaked_at:
             for chunk in _chunk(result.answer):
                 events("token", {"text": chunk})
 

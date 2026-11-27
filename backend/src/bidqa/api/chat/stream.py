@@ -95,11 +95,9 @@ def chat_stream(payload: ChatStreamRequest, request: Request,
         message=payload.message,
         conversation_id=payload.conversation_id,
         web_enabled=payload.web_enabled,
-        thinking_enabled=payload.thinking_enabled,
         image_refs=payload.image_refs,
         provider=effective_provider,  # P1-27：游客一律 None=主槽位
         lang=payload.lang,
-        thinking_model=settings.CHAT_THINKING_MODEL,
         plan_enabled=settings.AGENT_PLAN_ENABLED,      # WP5a 开关（能力型，默认开）
         reflect_enabled=settings.AGENT_REFLECT_ENABLED,
         is_guest=bool(identity and identity.role == ROLE_GUEST),
@@ -127,7 +125,6 @@ def chat_stream(payload: ChatStreamRequest, request: Request,
                                   trace_id=trace_id, provider=payload.provider or "")
         record_chat_done(settings, question=payload.message,
                          provider=payload.provider, web_enabled=payload.web_enabled,
-                         thinking_enabled=payload.thinking_enabled,
                          result=outcome.result, trace_id=trace_id,
                          elapsed_ms=elapsed_ms)
         return done

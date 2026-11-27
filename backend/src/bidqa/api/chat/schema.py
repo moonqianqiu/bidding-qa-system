@@ -11,7 +11,6 @@ class ChatStreamRequest(BaseModel):
     conversation_id: str | None = None
     message: str = Field(min_length=1, max_length=4000)
     web_enabled: bool = False
-    thinking_enabled: bool = False
     image_refs: list[str] = Field(default_factory=list, max_length=4)
     provider: str | None = Field(default=None, max_length=64)
     client_msg_id: str | None = Field(default=None, max_length=64)

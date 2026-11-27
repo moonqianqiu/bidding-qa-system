@@ -2,7 +2,7 @@
 
 // 问答流 hook（A8 中断保留 / A4 seq 守卫 / WP3 rAF 合帧）：send/stop 与流式渲染机器。
 // 从 page.tsx 抽出（C7）：会话状态经依赖注入（patchLastAssistant/refreshList 等），
-// 本 hook 只管「一次提问的生命周期」——请求序号防旧流覆盖、token/thinking 入缓冲
+// 本 hook 只管「一次提问的生命周期」——请求序号防旧流覆盖、token 入缓冲
 // 合帧 flush（~30fps）、done/error/中断收尾。
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -17,7 +17,6 @@ export function useChatStream(
   authUser: AuthUser | null,
   sessions: Sessions,
   webEnabled: boolean,
-  thinkingEnabled: boolean,
   provider: string,
   lang: "zh" | "en",
 ) {
@@ -28,24 +27,23 @@ export function useChatStream(
   const abortRef = useRef<AbortController | null>(null);
   const requestSeqRef = useRef(0); // A8 请求序号：旧流事件不得覆盖新会话
   const inFlightRef = useRef(false); // P0-6 同步闸门：streaming 是异步 state，图片解析窗口内闭包仍读到 false
-  // WP3 打字机平滑：token/thinking 先入缓冲，rAF 合帧 flush（~30fps）。
+  // WP3 打字机平滑：token 先入缓冲，rAF 合帧 flush（~30fps）。
   // 量测依据（2026-11-08）：后端 token 到达 p50=75ms 相对平滑，卡顿主因是每 token
   // 全量渲染；用户体系后会话改服务端主，localStorage 落盘逻辑整体移除。
-  const pendingRef = useRef({ content: "", thinking: "" });
+  const pendingRef = useRef({ content: "" });
   const rafRef = useRef<number | null>(null);
   const lastFlushRef = useRef(0);
 
   // 合帧 flush：把缓冲增量打进最后一条助手消息（~30fps 渲染合帧，非持久化）
   const flushPending = useCallback(
     (convoId: string) => {
-      const { content, thinking } = pendingRef.current;
-      if (!content && !thinking) return;
-      pendingRef.current = { content: "", thinking: "" };
+      const { content } = pendingRef.current;
+      if (!content) return;
+      pendingRef.current = { content: "" };
       patchLastAssistant(convoId, (m) => ({
         ...m,
         content: m.content + content,
-        thinking: (m.thinking ?? "") + thinking,
-        statusStage: content ? undefined : m.statusStage,
+        statusStage: undefined,
       }));
     },
     [patchLastAssistant],
@@ -104,7 +102,7 @@ export function useChatStream(
       const controller = new AbortController();
       abortRef.current?.abort(); // P0-6：新流先断旧流（旧 fetch 不 abort 会在服务端跑完整轮）
       abortRef.current = controller;
-      pendingRef.current = { content: "", thinking: "" }; // WP3：新流清缓冲
+      pendingRef.current = { content: "" }; // WP3：新流清缓冲
       startFlusher(convoId);
 
       await streamChat(
@@ -112,7 +110,6 @@ export function useChatStream(
           conversation_id: convoId,
           message: text,
           web_enabled: webEnabled,
-          thinking_enabled: thinkingEnabled,
           image_refs: imageRefs,
           provider: provider || null,
           client_msg_id: userMsg.id,
@@ -126,15 +123,12 @@ export function useChatStream(
               case "status":
                 patchLastAssistant(convoId, (m) => ({ ...m, statusStage: event.stage ?? "" }));
                 break;
-              case "thinking":
-                pendingRef.current.thinking += (event.text ?? ""); // 缓冲，rAF 合帧渲染
-                break;
               case "token":
                 pendingRef.current.content += (event.text ?? ""); // 缓冲，rAF 合帧渲染
                 break;
               case "reset": // A9：清空已流正文与队列，等待 status 重新进入 token
-                pendingRef.current = { content: "", thinking: "" };
-                patchLastAssistant(convoId, (m) => ({ ...m, content: "", thinking: "" }));
+                pendingRef.current = { content: "" };
+                patchLastAssistant(convoId, (m) => ({ ...m, content: "" }));
                 break;
               case "done":
                 flushPending(convoId); // 同步 flush 残余
@@ -178,7 +172,7 @@ export function useChatStream(
         }
       });
     },
-    [active, streaming, webEnabled, thinkingEnabled, provider, lang,
+    [active, streaming, webEnabled, provider, lang,
      updateConvo, patchLastAssistant, flushPending, startFlusher, stopFlusher, refreshList],
   );
 

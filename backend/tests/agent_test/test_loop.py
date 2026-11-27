@@ -20,11 +20,9 @@ class FakeChat:
     """脚本化模型：chat_tools 依次弹出脚本项；chat 单独脚本。"""
 
     def __init__(self, tools_script: list[dict] | None = None,
-                 plain_script: list[str] | None = None,
-                 thinking_script: list[tuple[str, str]] | None = None):
+                 plain_script: list[str] | None = None):
         self.tools_script = list(tools_script or [])
         self.plain_script = list(plain_script or [])
-        self.thinking_script = list(thinking_script or [])
         self.calls: list[dict] = []
 
     def chat_tools(self, messages, tools, temperature: float = 0.3) -> dict:
@@ -57,11 +55,6 @@ class FakeChat:
         if half:
             yield text[:half]
         yield text[half:]
-
-    def chat_stream_thinking(self, messages, thinking_model, temperature: float = 0.3):
-        self.calls.append({"kind": "thinking", "messages": messages,
-                           "model": thinking_model})
-        yield from self.thinking_script
 
 
 def tool_msg(name: str, arguments: dict, call_id: str = "call_1") -> dict:
@@ -246,29 +239,7 @@ def test_leak_sanitized_when_regeneration_still_leaks() -> None:
     assert any(d == "leak_sanitized" for d in r.degraded)
 
 
-# ── C6 深度思考 ──
-def test_thinking_stream_events_ordered() -> None:
-    chat = FakeChat(tools_script=[text_msg("草稿：答案是 A")],
-                    thinking_script=[("thinking", "思考：需要核对材料"),
-                                     ("content", "依据材料[1]，答案是 A。")])
-    loop = AgentLoop(chat, make_registry(), ToolRunner())
-    rec = Recorder()
-    r = loop.run("空调采购有哪些？", thinking=True, thinking_model="m-think", on_event=rec)
-    assert r.answer == "依据材料[1]，答案是 A。"
-    kinds = rec.types()
-    assert kinds.index("thinking") < kinds.index("token")  # 契约：thinking* 先于 token*
-    assert ("thinking", {"text": "思考：需要核对材料"}) in rec.events
-
-
-def test_thinking_body_fallback_when_content_empty() -> None:
-    chat = FakeChat(tools_script=[text_msg("草稿")],
-                    thinking_script=[("thinking", "只有思考流")])
-    loop = AgentLoop(chat, make_registry(), ToolRunner())
-    r = loop.run("空调采购有哪些？", thinking=True, thinking_model="m-think")
-    assert r.answer == "只有思考流"
-    assert any(d == "thinking_as_body" for d in r.degraded)
-
-
+# ── C6 最终生成 ──
 def test_empty_model_output_gets_honest_fallback() -> None:
     """模型返回空正文且无工具调用：不给空气泡（2026-11-02 现场复现，耗时 100s+ 后正文为空）。"""
     chat = FakeChat(tools_script=[text_msg("")], plain_script=["", ""])
@@ -451,20 +422,6 @@ def test_inline_leak_recovery_messages_are_protocol_valid() -> None:
     call_id = assistant["tool_calls"][0]["id"]
     assert call_id and assistant["tool_calls"][0]["function"]["name"] == "search_knowledge"
     assert tool_msg_last["role"] == "tool" and tool_msg_last["tool_call_id"] == call_id
-
-
-def test_thinking_empty_stream_still_emits_main_body() -> None:
-    """P1-13（审计）：深度思考开启且上游思考流为空时——主循环正文被抑制直播
-    （live=False），_finalize 曾因 body is text 跳过下发 → 答案只落库、SSE 端
-    零正文。修复后补发正文 token。"""
-    chat = FakeChat(tools_script=[text_msg("主循环产出的正文。")], thinking_script=[])
-    loop = AgentLoop(chat, make_registry(), ToolRunner())
-    rec = Recorder()
-    r = loop.run("空调采购有哪些？", thinking=True, thinking_model="thinker-x",
-                 on_event=rec)
-    assert r.answer == "主循环产出的正文。"
-    tokens = [p.get("text", "") for k, p in rec.events if k == "token"]
-    assert "".join(tokens) == "主循环产出的正文。"  # SSE 端必须有正文（原为空=红）
 
 
 def test_clarify_via_tool_records_contract_fields() -> None:

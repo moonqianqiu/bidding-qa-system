@@ -32,7 +32,6 @@ def test_create_app_validates_core(settings_factory, monkeypatch):
 
 def test_capability_missing_degrades(settings_factory):
     s = settings_factory()
-    assert not s.has_thinking
     assert not s.has_vision
     assert not s.has_judge
     assert not s.has_embedding

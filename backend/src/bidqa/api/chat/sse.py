@@ -2,7 +2,7 @@
 
 从 chat_stream 归位（重构 C3）：纯机制、零业务——工作线程经 emit 投递事件，
 generate 迭代器按「事件即下发、空闲 15s 发 ping」泵出。契约序
-（status*→thinking*→token*→done|error）由 AgentLoop/worker 保证，本层不重排。
+（status*→token*→done|error）由 AgentLoop/worker 保证，本层不重排。
 错误体（_error）与收尾（_result）是 worker→传输的内部约定信号。
 """
 

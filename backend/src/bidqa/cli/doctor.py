@@ -15,7 +15,7 @@ def cmd_doctor(_args, settings: Any) -> int:
         print("→ 复制 backend/.env.example 为 backend/.env 并填写三槽位")
         return 1
     caps = {
-        "thinking": settings.has_thinking, "vision": settings.has_vision,
+        "vision": settings.has_vision,
         "judge": settings.has_judge, "embedding": settings.has_embedding,
         "rerank": settings.has_rerank, "neo4j": settings.has_neo4j,
         "postgres": settings.has_postgres, "web_search": settings.has_web_search,

@@ -33,7 +33,6 @@ export async function streamChat(
     conversation_id: string | null;
     message: string;
     web_enabled: boolean;
-    thinking_enabled: boolean;
     image_refs?: string[]; // A3：/api/vision 换得的引用，服务端按 ref 注入图片描述
     provider?: string | null; // A12/C8 档位路由（空 = 默认槽位）
     client_msg_id: string;

@@ -40,11 +40,9 @@ class ChatJob:
     message: str
     conversation_id: str | None = None
     web_enabled: bool = False
-    thinking_enabled: bool = False
     image_refs: list[str] = field(default_factory=list)
     provider: str | None = None
     lang: str = "zh"
-    thinking_model: str = ""  # 由 api 层从注入的 Settings 取（application 不读配置）
     plan_enabled: bool = False     # WP5a Plan-and-Solve 开关（同上：api 层自 AGENT_PLAN_ENABLED 注入）
     reflect_enabled: bool = False  # WP5a Reflection 证据自检开关（同上：AGENT_REFLECT_ENABLED）
     is_guest: bool = False    # guest=不落库、历史走进程内缓存（docs/01 §3.1）
@@ -158,8 +156,6 @@ def _run_main(job: ChatJob, emit: EventFn) -> JobOutcome:
         question, history=history,
         summary_text=prior_summary or None,
         web_enabled=job.web_enabled,
-        thinking=job.thinking_enabled,
-        thinking_model=job.thinking_model,
         first_round=not bool(history),  # 有历史=非首轮（澄清仅首轮，C2）
         on_event=emit,
         lang=job.lang,

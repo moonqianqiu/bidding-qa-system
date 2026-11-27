@@ -52,7 +52,7 @@ def test_disabled_noop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     s.ONLINE_EVAL_ENABLED = False
     _use_settings(monkeypatch, s)
     oe = OnlineEval(results_dir=tmp_path)
-    oe.record_done(provider="", web_enabled=False, thinking_enabled=False, rounds=1,
+    oe.record_done(provider="", web_enabled=False, rounds=1,
                    tool_name="search_knowledge", hit_cap=False, clarify=False,
                    degraded=False, elapsed_ms=100, sample=None)
     assert oe.stats()["behavior"] == 0
@@ -65,7 +65,7 @@ def test_behavior_recorded_without_judge(tmp_path: Path, monkeypatch: pytest.Mon
     oe = OnlineEval(results_dir=tmp_path)
     calls: list[int] = []
     monkeypatch.setattr(oe, "_judge_async", lambda *a: calls.append(a))
-    oe.record_done(provider="p", web_enabled=True, thinking_enabled=False, rounds=2,
+    oe.record_done(provider="p", web_enabled=True, rounds=2,
                    tool_name="search_database", hit_cap=False, clarify=False,
                    degraded=False, elapsed_ms=1500, sample=None)
     stats = oe.stats()
@@ -114,7 +114,7 @@ def test_bounded_queue_drops_oldest(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     _use_settings(monkeypatch, FakeSettings())
     oe = OnlineEval(results_dir=tmp_path)
     for i in range(online_mod.BEHAVIOR_MAX + 10):
-        oe.record_done(provider="", web_enabled=False, thinking_enabled=False, rounds=i,
+        oe.record_done(provider="", web_enabled=False, rounds=i,
                        tool_name="", hit_cap=False, clarify=False, degraded=False,
                        elapsed_ms=1, sample=None)
     assert oe.stats()["dropped"] == 10  # 满丢最旧（有界队列）

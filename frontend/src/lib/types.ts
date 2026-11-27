@@ -2,10 +2,10 @@
 
 export type SSEEvent = {
   seq: number;
-  type: "status" | "token" | "thinking" | "reset" | "ping" | "done" | "error";
+  type: "status" | "token" | "reset" | "ping" | "done" | "error";
   // status
   stage?: string;
-  // token/thinking
+  // token
   text?: string;
   // reset
   reason?: string;
@@ -62,7 +62,6 @@ export type ChatMessage = {
   id: string;
   role: "user" | "assistant";
   content: string;
-  thinking?: string;
   statusStage?: string; // 进行中的阶段提示
   events?: string[];    // 过程事件轨迹（状态条历史）
   sources?: SourceItem[];

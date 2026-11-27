@@ -1,8 +1,8 @@
 """三槽位通用 OpenAI-compatible LLM 适配器（docs/01 clients 层；C8）。
 
 无预置厂商枚举：{base_url, api_key, model} 即插即用。四方法接口：
-chat / chat_stream / chat_stream_thinking / chat_raw（评测用原样透传）。
-流式解析 SSE data: 行；reasoning_content 与正文分流（深度思考）。
+chat / chat_stream / chat_stream_round / chat_raw（评测用原样透传）。
+流式解析 SSE data: 行；上游若自带 reasoning 字段则直接丢弃（不做思考展示）。
 """
 
 from __future__ import annotations
@@ -163,17 +163,6 @@ class ChatClient:
             content = delta.get("content")
             if content:
                 yield content
-
-    def chat_stream_thinking(self, messages: list[dict], thinking_model: str,
-                             temperature: float = 0.3) -> Iterator[tuple[str, str]]:
-        """深度思考：切换思考模型，yield ("thinking"|"content", 文本)。"""
-        payload = {"model": thinking_model, "messages": messages, "temperature": temperature}
-        for chunk in self._stream_chunks(payload):
-            delta = chunk["choices"][0].get("delta", {})
-            if delta.get("reasoning_content"):
-                yield "thinking", delta["reasoning_content"]
-            if delta.get("content"):
-                yield "content", delta["content"]
 
     def ping(self) -> bool:
         try:

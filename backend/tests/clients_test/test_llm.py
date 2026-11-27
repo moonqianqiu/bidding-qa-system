@@ -39,19 +39,6 @@ def test_chat_stream_parses_sse():
 
 
 @respx.mock
-def test_chat_stream_thinking_splits_streams():
-    respx.post(f"{BASE}/chat/completions").mock(return_value=sse_lines(
-        {"choices": [{"delta": {"reasoning_content": "思考"}}]},
-        {"choices": [{"delta": {"content": "答案"}}]},
-    ))
-    client = ChatClient(BASE, "sk", "thinker")
-    out = list(client.chat_stream_thinking(MESSAGES, thinking_model="thinker"))
-    assert out == [("thinking", "思考"), ("content", "答案")]
-    body = respx.calls.last.request.read().decode()
-    assert "thinker" in body  # 深度思考=切换模型
-
-
-@respx.mock
 def test_chat_raw_passthrough():
     respx.post(f"{BASE}/chat/completions").mock(return_value=httpx.Response(200, json={
         "id": "x", "choices": []}))

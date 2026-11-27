@@ -1,6 +1,6 @@
 "use client";
 
-// 消息渲染：Markdown+表格 / thinking 折叠 / 状态条 / 来源与图表 / 反馈（A7）/ 错误与中断附注。
+// 消息渲染：Markdown+表格 / 状态条 / 来源与图表 / 反馈（A7）/ 错误与中断附注。
 
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -63,7 +63,6 @@ export default function MessageItem({
   message: ChatMessage;
   onFeedback?: (message: ChatMessage, rating: "up" | "down") => void;
 }) {
-  const [thinkingOpen, setThinkingOpen] = useState(false);
   const [copied, setCopied] = useState(false); // WP4 复制回答：✓ 显示 1.5s 后还原
   const { t } = useI18n();
   const isUser = message.role === "user";
@@ -98,22 +97,6 @@ export default function MessageItem({
 
   return (
     <div className="flex flex-col gap-2">
-      {message.thinking && (
-        <div className="rounded-lg border border-line/80 bg-panel/40 text-xs">
-          <button
-            className="flex w-full items-center gap-1.5 px-3 py-2 text-left text-dim hover:text-fg"
-            onClick={() => setThinkingOpen((v) => !v)}
-          >
-            <span className={`transition-transform ${thinkingOpen ? "rotate-90" : ""}`}>▸</span>
-            {t.thinking}
-          </button>
-          {thinkingOpen && (
-            <p className="max-h-60 overflow-y-auto whitespace-pre-wrap border-t border-line/60 px-3 py-2 text-dim">
-              {message.thinking}
-            </p>
-          )}
-        </div>
-      )}
 
       {streaming && message.statusStage && (
         <div className="flex items-center gap-2 text-xs text-cyan-600 dark:text-cyan-400/90">

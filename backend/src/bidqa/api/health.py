@@ -95,7 +95,7 @@ def health(settings: Settings = Depends(get_settings)) -> dict:
         "auth": "token" if settings.auth_enabled else "dev",
         "capabilities": {
             "chat": settings.has_chat, "qdrant": True,  # qdrant 本地绿装恒配置，可达性看 components 探测
-            "thinking": settings.has_thinking, "vision": settings.has_vision,
+            "vision": settings.has_vision,
             "vision_ocr": settings.has_ocr,
             "judge": settings.has_judge, "embedding": settings.has_embedding,
             "rerank": settings.has_rerank, "neo4j": settings.has_neo4j,

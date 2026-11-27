@@ -40,7 +40,6 @@ class Settings(BaseSettings):
     QDRANT_API_KEY: str = ""
 
     # ── 能力槽位（缺失=对应能力降级，启动成功）──
-    CHAT_THINKING_MODEL: str = ""  # 留空=深度思考回退提示词注入
     CHAT_PROFILES: str = ""  # 主槽位可选多组命名 profile（逗号分隔），配套 CHAT_<name>_* 三件套
     CHAT_MAX_TOKENS: int | None = None  # 主槽位输出预算；留空=不传（用上游默认）
     VISION_BASE_URL: str = ""
@@ -132,10 +131,6 @@ class Settings(BaseSettings):
         """主槽位三件套齐备，或任一命名档齐备（health capabilities 口径：已配置）。"""
         return bool(self.CHAT_BASE_URL.strip() and self.CHAT_API_KEY.strip()
                     and self.CHAT_MODEL.strip()) or bool(self.chat_profiles())
-
-    @property
-    def has_thinking(self) -> bool:
-        return bool(self.CHAT_THINKING_MODEL.strip())
 
     @property
     def has_vision(self) -> bool:
