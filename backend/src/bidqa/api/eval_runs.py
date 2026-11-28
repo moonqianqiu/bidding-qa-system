@@ -31,7 +31,11 @@ def _404() -> JSONResponse:
 
 @router.get("/api/eval/runs")
 def list_runs(settings: Settings = Depends(get_settings)) -> Any:
-    files = sorted(_results_dir().glob("*.json"))
+    # 按**修改时间**倒序取最近 20 条。曾经是「文件名排序取末 20」——`agent_*` 恒排在
+    # `retrieval_*` 之前，快照一多就被挤出列表，页面上永远看不到 Agent 跑批
+    # （2026-11-28 实测：42/42 那条不在列表里）。mtime = 最近一次评测，语义更对。
+    files = sorted(_results_dir().glob("*.json"),
+                   key=lambda p: p.stat().st_mtime, reverse=True)[:20]
     runs = []
     for path in files:
         try:
@@ -50,7 +54,7 @@ def list_runs(settings: Settings = Depends(get_settings)) -> Any:
             })
         except Exception:
             continue
-    return {"runs": runs[-20:]}  # 页面展示条数 20（docs/01 §4.4）
+    return {"runs": runs}  # 条数上限已由文件列表切片控制（20），顺序=最近在前
 
 
 @router.get("/api/eval/runs/{name}")

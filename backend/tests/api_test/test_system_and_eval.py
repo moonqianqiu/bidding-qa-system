@@ -171,6 +171,31 @@ def test_eval_runs_list_and_detail(settings_factory, monkeypatch, tmp_path) -> N
     assert client.get("/api/eval/runs/missing.json").status_code == 404
 
 
+def test_eval_runs_newest_first_and_agent_not_starved(settings_factory, monkeypatch,
+                                                      tmp_path) -> None:
+    """回归：曾按文件名排序取末 20 → `agent_*` 恒排在 `retrieval_*` 之前被挤出列表，
+    页面上永远看不到 Agent 跑批（2026-11-28 实测 42/42 那条不显示）。改按 mtime 倒序。"""
+    import os
+
+    import bidqa.api.eval_runs as mod
+
+    monkeypatch.setattr(mod, "_results_dir", lambda: tmp_path)
+    body = json.dumps({"kind": "retrieval", "summary": {"total": 8}})
+    for i in range(25):
+        p = tmp_path / f"retrieval_{i:02d}.json"
+        p.write_text(body, encoding="utf-8")
+        os.utime(p, (1_700_000_000 + i, 1_700_000_000 + i))  # 都更旧
+    agent = tmp_path / "agent_42.json"
+    agent.write_text(json.dumps({
+        "kind": "agent",
+        "summary": {"total": 42, "tool_selection_accuracy": 1.0, "hit_cap_rate": 0.0}},
+    ), encoding="utf-8")  # mtime=现在，最新
+    runs = make_client(settings_factory).get("/api/eval/runs").json()["runs"]
+    assert len(runs) == 20
+    assert runs[0]["name"] == "agent_42.json"
+    assert runs[0]["score"] == 1.0 and runs[0]["total"] == 42
+
+
 def test_prune_cli(pg_client) -> None:  # noqa: ARG001
     """H7 prune：dry-run 不删；真实执行删除 N 天前数据。"""
     from bidqa.cli.main import main  # C5：入口在 cli.main
