@@ -35,6 +35,7 @@ data/processed/*
 # Secrets
 .env
 backend/.env
+backend/temp_pass.txt
 
 # 评测快照改本地参考（2026-11-14 重构定版：产物不入库，与 docs/01 §4.4 滚动保留口径一致）
 backend/eval/results/
@@ -60,10 +61,10 @@ tmp????????
 # 汇报物料（2026-11-09 用户指定：加入排除，不入库）
 汇报/
 参考资料-招投标智能问答应用系统/
+# 2026-11-28：大纲与截图素材同样是本地交付物，不入库
+docs/汇报大纲.md
+docs/汇报素材/
 
 # 夜间主管工作目录（本地队列/日志，不入库）
 .night/
 
-# 内部过程文档（本地归档 data/run/archive_docs/，不入库）
-/AUDIT_2026-11-15.md
-/重构方案.md

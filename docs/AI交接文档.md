@@ -16,14 +16,14 @@
 | 项 | 当前值 | 复核命令 |
 |---|---|---|
 | 标签 | `v2.7`（自建 bge-m3 + 学习型 sparse） | `git tag -l \| tail -3` |
-| 后端测试 | **789 passed**（含 Neo4j/PG 集成，服务需在线；离线时集成例 skip 属预期） | `cd backend && uv run pytest -q` |
+| 后端测试 | **797 passed**（含 Neo4j/PG 集成，服务需在线；离线时集成例 skip 属预期） | `cd backend && uv run pytest -q` |
 | 分层守卫 | `tests/test_layering.py` R1-R11 全空集 + 每条规则「能红」自检 | `pytest tests/test_layering.py -q` → 3 passed |
 | 类型检查 | pyrefly **49 条存量冻结基线，0 new** | `uv run --with pyrefly pyrefly check src --python-interpreter-path .venv/Scripts/python.exe` |
 | 前端 | Vite + React 19 + Tailwind 4，**六页面**（问答/登录/控制台/评测/看板/图谱）+ 404；`build` 绿 | `cd frontend && npm run build` |
 | 可观测 | OTel span：`chat.turn → agent.round → llm.chat_stream / tool.<name>`，旁挂 `rag.retrieve`/`persist`；**未配 `OTEL_EXPORTER_OTLP_ENDPOINT` = no-op**；可接 Langfuse OTLP / Jaeger | 见部署手册 §7 |
 | 检索指标 | 三金集 × 两通道，基线 cursor = `ec766a3` / `bidqa_knowledge_v3`：**hybrid** rag_v0 8 题全 1.0、rag_law_v1 12 题全 1.0、rag_faq_v2 23 题 recall 1.0 / nDCG 0.978 / MRR 0.971；**bm25 灾备** rag_v0 与 faq 全 1.0、law nDCG 0.9218。空 relevant 记 None（没测出≠0） | `uv run bidqa eval --golden ../eval/golden/rag_v0.jsonl --mode retrieval`（付费，先报价） |
 | e2e | SSE 三走向 + `--mutation-check` 变异自检 PASS；真跑调主模型属付费 | `bash deploy/e2e-chat.sh --mutation-check` |
-| Agent 评测 | 40 例基线 **39/40 = 0.975**，hit_cap 0 / clarify 1.0 / p95 41s（快照 `agent_20261121_1e94a51`）；能力批 plan_rate 0.175 / reflected 29。**黄金集现 42 例**（+D8 正反两例），付费重跑待批 | `uv run bidqa eval --golden ../eval/golden/agent_v0.jsonl --mode agent`（付费） |
+| Agent 评测 | **42 例全过：42/42 = 1.0**，hit_cap 0 / clarify 1.0 / p95 **22.3s**（快照 `agent_20261128_agent_v0_7579232`，flags 全关基线；plan_rate/reflected 为 0 属开关关闭的预期值） | `uv run bidqa eval --golden ../eval/golden/agent_v0.jsonl --mode agent`（付费） |
 | 图谱归一 | v2.1：curated 映射 9 项合并（Purchaser 3504→3495），实体项目数守恒 PASS | `python ../data/run/kg_acceptance.py` |
 | 产品定位 | **练习版**（老师评估 + 甲方验收双门槛），PRD 逐项对照 = docs/03 附录B | —— |
 | 旧仓 | `D:/…/bidding-qa-system` 冻结存档（原地冻结 + README 退役声明） | —— |
@@ -35,7 +35,7 @@
 
 | 项 | 性质 | 说明 |
 |---|---|---|
-| **付费评测重跑（42 例）** | 🟡 待批 | 黄金集已扩到 42 例（新增 ag-041 合规正向 / ag-042 反向），现有基线快照仍是 40 例口径。跑前单独报价（约 150~190 次主模型调用 / ~20 分钟 / 判分 0） |
+| **付费评测重跑（42 例）** | ✅ 2026-11-28 | 42/42 = 1.0，hit_cap 0，clarify 1.0，p95 22.3s；快照 `agent_20261128_agent_v0_7579232`（主模型实测 `sensenova-6.8-flash-lite`，flags 全关） |
 | **默认管理员口令（审计 P1-5）** | ✅ 2026-11-27 全收口 | 2026-11-27 拍板「两个都做」：①**检查逻辑改种子指纹比对**——种子时把该哈希另存 `app_settings.admin_seed_hash`，之后 `UsersStore.is_seed_password()` 只做哈希对哈希（加盐哈希不能拿默认值的新哈希去比）；`doctor`/`factory` 里的默认口令明文已删，输出三态 True/False/**None（旧库无指纹=判不了，绝不冒充没问题）**；旧库在 `reset` 时自动补记指纹（**仅 admin 角色**——非 admin 改密曾把测试用户哈希写成指纹导致假阴性，已加守卫与回归测试）；②**本机口令已改**（2026-11-27 执行 reset，吊销该账号全部会话）：`bidqa doctor` 由「? 无法判定」转为**无告警**；指纹=改密前那串、当前哈希≠指纹 → `is_seed_password(admin)` = False；实测新口令可登录、旧默认口令被拒 |
 | **离群值溯源** | 🟡 待甲方 | 8,489 行里 `BZGY2023CG141` 涡阳托养服务 66 亿（2,630× 均值，疑源表单位错）；`content`/`source_url` 全空、`data/raw/` 无源 xlsx，**无法自证原值**；按红线保留原值并在答案/看板如实展示 |
 | **真实 PDF 语料导入** | 🟡 缺原件 | `bidqa ingest pdf` 链路已通（MinerU + pdfplumber 兜底，有契约测试）；缺 PDF 原件。命令：`uv run bidqa ingest pdf --input x.pdf --source-type 法规 --title "…" --dry-run` |
@@ -70,7 +70,7 @@
 
 - [ ] `git status` 干净；`git log --oneline -12` 覆盖审计修复 WP0-WP4 轮次（每轮独立 commit）
 - [ ] `bash deploy/start.sh` 后 `/api/health` 六组件全 ok
-- [ ] `cd backend && uv run pytest -q` → 789 passed（服务在线；离线时 Neo4j/PG 集成 skip 属预期并如实记录）
+- [ ] `cd backend && uv run pytest -q` → 797 passed（服务在线；离线时 Neo4j/PG 集成 skip 属预期并如实记录）
 - [ ] `cd frontend && npm run build` 绿（六页面 SPA 构建）
 - [ ] `bash deploy/e2e-chat.sh --mutation-check` PASS（免费）；真跑三走向属付费动作（跑前告知用户）
 - [ ] `pytest tests/test_layering.py` 3 passed（分层守卫全绿；allowlist 应全空集）
