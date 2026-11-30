@@ -20,10 +20,12 @@ interface Props {
 export default function ChatPanel({ messages, streaming, onFeedback, onSend, healthLabel, healthOk }: Props) {
   const { t } = useI18n();
   const bottomRef = useRef<HTMLDivElement>(null);
+  // 实时步骤增长时也跟随滚动（否则边跑边长的时间线会跑出视口）
+  const lastSteps = messages[messages.length - 1]?.steps?.length ?? 0;
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length, streaming]);
+  }, [messages.length, streaming, lastSteps]);
 
   return (
     <div className="scroll-slim flex-1 overflow-y-auto px-4 py-6">

@@ -90,6 +90,21 @@ class LoopResult:
     conversation_id: str = ""  # 落库归属（worker 持久化后回填；""=未落库）
 
 
+def _summarize_outcome(out: Any) -> dict[str, Any]:
+    """工具结果摘要（实时步骤 `tool_result` 事件用）：只给计数/状态，**不发材料正文**。"""
+    payload = getattr(out, "payload", None) or {}
+    ok = bool(getattr(out, "ok", False))
+    return {
+        "name": str(getattr(getattr(out, "call", None), "name", "") or "unknown"),
+        "ok": ok,
+        "empty": bool(payload.get("empty")),
+        "sources": len(payload.get("sources") or []),
+        "charts": len(payload.get("charts") or []),
+        "elapsed_ms": int(getattr(out, "elapsed_ms", 0) or 0),
+        "error": "" if ok else str(payload.get("error") or "")[:120],
+    }
+
+
 class AgentLoop:
     def __init__(self, chat: Any, registry: ToolRegistry, runner: ToolRunner,
                  *, temperature: float = 0.3):
@@ -145,8 +160,14 @@ class AgentLoop:
                 result.tool_trace.append([{"name": n, "arguments": a} for _, n, a in calls])
 
                 events("status", {"stage": "取数中"})
+                # 实时步骤（B）：模型已决定工具 → 先推 tool_call（名称+参数），执行后再推
+                # tool_result（计数/空/失败，无正文），前端据此边跑边渲染「处理过程」。
+                events("tool_call", {"round": rounds,
+                                     "calls": [{"name": n, "arguments": a} for _, n, a in calls]})
                 batch = [ToolCall(name=n, arguments=a) for _, n, a in calls]
                 outcomes = self.runner.run_batch(batch, mounted)  # 挂载子集（P0-1/P1-9）
+                events("tool_result", {"round": rounds,
+                                       "results": [_summarize_outcome(o) for o in outcomes]})
                 self._collect(outcomes, result)
 
                 for out in outcomes:  # D6 中途触发（工具表内被模型点名）→ 同样走澄清收口

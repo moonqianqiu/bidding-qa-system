@@ -6,8 +6,8 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Components } from "react-markdown";
 import { useState } from "react";
-import type { ChatMessage } from "@/lib/types";
-import { stageText, toolLabel, useI18n } from "@/lib/i18n";
+import type { ChatMessage, ToolResultSummary } from "@/lib/types";
+import { stageText, toolLabel, useI18n, type Dict } from "@/lib/i18n";
 import SourceCard from "./SourceCard";
 import ChartBlock from "./ChartBlock";
 import Icon from "./Icon";
@@ -75,6 +75,16 @@ function fmtArgs(args?: Record<string, unknown>): string {
   return out.length > 140 ? out.slice(0, 140) + "…" : out;
 }
 
+/** 实时步骤的结果摘要文案（计数/空/失败）。 */
+function resultText(r: ToolResultSummary, t: Dict): string {
+  if (!r.ok) return r.error ? `${t.liveFailed}：${r.error}` : t.liveFailed;
+  if (r.empty) return t.liveEmpty;
+  const parts: string[] = [];
+  if (r.sources) parts.push(t.liveSources(r.sources));
+  if (r.charts) parts.push(t.liveCharts(r.charts));
+  return parts.join(" · ") || t.liveHasResult;
+}
+
 /** 工具名 → 图标（未知回落到检索图标）。 */
 function toolIconName(name: string): "search" | "database" | "graph" | "globe" | "message" | "shield" {
   switch (name) {
@@ -130,6 +140,8 @@ export default function MessageItem({
   }
 
   const streaming = !done && !message.error && !message.interrupted;
+  const liveSteps = message.steps ?? [];
+  const showLive = streaming && liveSteps.length > 0; // 运行中已有工具步骤 → 实时时间线
 
   return (
     <div className="flex gap-3">
@@ -139,7 +151,7 @@ export default function MessageItem({
 
       <div className="flex min-w-0 flex-1 flex-col gap-2">
         {/* 等待首字：即时出现「思考中/当前阶段」气泡 + 跳动圆点（后端首批事件前的空窗也要有动效） */}
-        {streaming && !message.content && (
+        {streaming && !message.content && !showLive && (
           <div className="flex w-fit items-center gap-2.5 rounded-2xl rounded-tl-md border border-line bg-panel px-4 py-3 shadow-card">
             <span className="flex items-end gap-1" aria-hidden>
               <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-accent [animation-delay:-0.32s]" />
@@ -149,6 +161,58 @@ export default function MessageItem({
             <span className="text-sm font-medium text-dim">
               {message.statusStage ? stageText(message.statusStage, t) : t.thinking}…
             </span>
+          </div>
+        )}
+
+        {/* B 实时步骤：运行中即显示「第N轮 工具(参数) → 结果条数」，不用等回答结束 */}
+        {showLive && (
+          <div className="w-fit max-w-full rounded-xl border border-line bg-panel-2/50 px-3 py-2">
+            <div className="mb-1 flex flex-wrap items-center gap-1.5 text-xs font-medium text-dim">
+              <Icon name="chevron-down" size={12} className="text-accent" />
+              {t.processTitle}
+              <span className="font-normal text-faint">· {t.liveRunning}</span>
+              {message.statusStage && (
+                <span className="ml-1 flex items-center gap-1 text-[11px] text-accent">
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />
+                  {stageText(message.statusStage, t)}…
+                </span>
+              )}
+            </div>
+            <div className="space-y-2 border-l-2 border-line pl-3">
+              {liveSteps.map((step) => (
+                <div key={step.round}>
+                  <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-faint">
+                    {t.processRound(step.round)}
+                  </div>
+                  <ul className="space-y-1">
+                    {step.calls.map((call, ci) => {
+                      const args = fmtArgs(call.arguments);
+                      const res = step.results?.[ci];
+                      return (
+                        <li key={ci} className="flex items-start gap-1.5 text-xs leading-6 text-dim">
+                          <Icon name={toolIconName(call.name)} size={13} className="mt-1 shrink-0 text-accent" />
+                          <span className="min-w-0 break-words">
+                            <span className="font-medium text-fg">{toolLabel(call.name, t)}</span>
+                            {args && (
+                              <span className="ml-1.5 font-mono text-[11px] text-faint">{args}</span>
+                            )}
+                            {res && (
+                              <span
+                                className={`ml-1.5 text-[11px] ${
+                                  !res.ok ? "text-danger" : res.empty ? "text-warn" : "text-ok"
+                                }`}
+                              >
+                                → {resultText(res, t)}
+                              </span>
+                            )}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ))}
+            </div>
           </div>
         )}
 

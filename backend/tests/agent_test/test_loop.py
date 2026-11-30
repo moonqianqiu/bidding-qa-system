@@ -138,6 +138,37 @@ def test_tool_round_then_answer() -> None:
     assert any(m["role"] == "tool" and "单一来源" in m["content"] for m in second)
 
 
+def test_emits_tool_call_and_result_events() -> None:
+    """B 实时步骤：取数前发 tool_call（名称+参数）、执行后发 tool_result（计数，无正文）。"""
+    chat = FakeChat(tools_script=[
+        tool_msg("search_knowledge", {"query": "空调"}),
+        text_msg("依据[1]回答。"),
+    ])
+    loop = AgentLoop(chat, make_registry(), ToolRunner())
+    rec = Recorder()
+    loop.run("空调采购？", on_event=rec)
+    kinds = rec.types()
+    assert "tool_call" in kinds and "tool_result" in kinds
+    assert kinds.index("tool_call") < kinds.index("tool_result")
+    # 顺序：status(取数中) 先于 tool_call
+    st_idx = next(i for i, (k, p) in enumerate(rec.events)
+                  if k == "status" and p.get("stage") == "取数中")
+    assert st_idx < kinds.index("tool_call")
+
+    call = next(p for k, p in rec.events if k == "tool_call")
+    assert call["round"] == 1
+    assert call["calls"][0]["name"] == "search_knowledge"
+    assert call["calls"][0]["arguments"] == {"query": "空调"}
+
+    res = next(p for k, p in rec.events if k == "tool_result")
+    item = res["results"][0]
+    assert res["round"] == 1
+    assert item["name"] == "search_knowledge" and item["ok"] is True
+    assert item["sources"] == 1 and item["charts"] == 0 and item["empty"] is False
+    # 隐私：结果摘要只含计数，不含材料正文
+    assert "关于空调的材料" not in json.dumps(res, ensure_ascii=False)
+
+
 def test_cap_forced_finish() -> None:
     script = [tool_msg("search_knowledge", {"query": f"q{i}"}, call_id=f"c{i}")
               for i in range(MAX_ROUNDS)]

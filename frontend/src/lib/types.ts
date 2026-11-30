@@ -1,12 +1,28 @@
 // 领域类型（docs/01 §3.3/§3.4 契约的 TS 镜像）
 
+export type ToolCallItem = { name: string; arguments: Record<string, unknown> };
+export type ToolResultSummary = {
+  name: string;
+  ok: boolean;
+  empty: boolean;
+  sources: number;
+  charts: number;
+  elapsed_ms: number;
+  error?: string;
+};
+export type ToolStep = { round: number; calls: ToolCallItem[]; results?: ToolResultSummary[] };
+
 export type SSEEvent = {
   seq: number;
-  type: "status" | "token" | "reset" | "ping" | "done" | "error";
+  type: "status" | "token" | "reset" | "ping" | "done" | "error" | "tool_call" | "tool_result";
   // status
   stage?: string;
   // token
   text?: string;
+  // tool_call / tool_result（进行时实时步骤）
+  round?: number;
+  calls?: ToolCallItem[];
+  results?: ToolResultSummary[];
   // reset
   reason?: string;
   // error
@@ -63,6 +79,7 @@ export type ChatMessage = {
   role: "user" | "assistant";
   content: string;
   statusStage?: string; // 进行中的阶段提示
+  steps?: ToolStep[];   // 进行时实时工具步骤（tool_call/tool_result 累积；刷新后不再有）
   events?: string[];    // 过程事件轨迹（状态条历史）
   sources?: SourceItem[];
   charts?: ChartSpec[];

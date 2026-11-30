@@ -124,6 +124,30 @@ export function useChatStream(
               case "status":
                 patchLastAssistant(convoId, (m) => ({ ...m, statusStage: event.stage ?? "" }));
                 break;
+              case "tool_call": { // B 实时步骤：模型决定调用哪些工具
+                const round = event.round ?? 0;
+                const calls = event.calls ?? [];
+                patchLastAssistant(convoId, (m) => {
+                  const steps = [...(m.steps ?? [])];
+                  const i = steps.findIndex((s) => s.round === round);
+                  if (i >= 0) steps[i] = { ...steps[i], calls };
+                  else steps.push({ round, calls });
+                  return { ...m, steps };
+                });
+                break;
+              }
+              case "tool_result": { // B 实时步骤：工具执行结果摘要（计数，无正文）
+                const round = event.round ?? 0;
+                const results = event.results ?? [];
+                patchLastAssistant(convoId, (m) => {
+                  const steps = [...(m.steps ?? [])];
+                  const i = steps.findIndex((s) => s.round === round);
+                  if (i >= 0) steps[i] = { ...steps[i], results };
+                  else steps.push({ round, calls: [], results });
+                  return { ...m, steps };
+                });
+                break;
+              }
               case "token":
                 pendingRef.current.content += (event.text ?? ""); // 缓冲，rAF 合帧渲染
                 break;
