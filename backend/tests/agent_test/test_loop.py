@@ -463,3 +463,24 @@ def test_hallucinated_unmounted_tool_not_executed_via_fc() -> None:
     r = loop.run("空调采购有哪些？", web_enabled=False)
     assert ran == []  # 未挂载幻觉点名绝不执行（修复前按全量注册表会真跑）
     assert r.answer == "材料不可用，依据已有知识回答。"
+
+
+def test_normalize_system_messages_folds_all_to_front():
+    """严格模板（Qwen/llama.cpp）要求 system 在开头：把中途追加的 system 合并到首位。"""
+    from bidqa.agent.loop import normalize_system_messages
+
+    msgs = [
+        {"role": "system", "content": "S0"},
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "a", "tool_calls": []},
+        {"role": "tool", "content": "r", "tool_call_id": "1"},
+        {"role": "system", "content": "触顶预警"},
+        {"role": "system", "content": "强制收口"},
+    ]
+    out = normalize_system_messages(msgs)
+    assert out[0]["role"] == "system"
+    assert all(k in out[0]["content"] for k in ("S0", "触顶预警", "强制收口"))
+    assert all(m["role"] != "system" for m in out[1:])  # 后面再无 system
+    assert [m["role"] for m in out] == ["system", "user", "assistant", "tool"]
+    plain = [{"role": "user", "content": "hi"}]
+    assert normalize_system_messages(plain) is plain  # 无 system 时原样返回

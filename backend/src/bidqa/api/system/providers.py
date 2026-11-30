@@ -20,7 +20,12 @@ router = APIRouter()
 def system_providers(settings: Any = Depends(get_settings)) -> dict[str, Any]:
     """A12/C8 档位列表（前端下拉用；只给名字与模型，绝不回传 key）。
     settings 经 DI 注入（工厂 override 可测试，同 vision 2026-11-14 修复口径）。"""
-    profiles = [{"name": name, "model": p.get("model", "")}
+    profiles = [{"name": name,
+                 "label": p.get("label") or p.get("model") or name,  # 显示名：别名 > 模型名 > 档名（绝不回传 key）
+                 "model": p.get("model", "")}
                 for name, p in settings.chat_profiles().items()
                 if p.get("base_url") and p.get("api_key") and p.get("model")]
-    return {"default_model": settings.CHAT_MODEL, "profiles": profiles}
+    default_label = settings.CHAT_LABEL or settings.CHAT_MODEL
+    return {"default_model": settings.CHAT_MODEL,
+            "default_label": default_label,
+            "profiles": profiles}

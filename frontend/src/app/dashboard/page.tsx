@@ -7,6 +7,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import ChartBlock from "@/components/ChartBlock";
+import PageHeader from "@/components/PageHeader";
+import Icon from "@/components/Icon";
 import { getDashboard, type Dashboard, type DashRow } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 
@@ -55,28 +57,26 @@ export default function DashboardPage() {
   ];
 
   return (
-    <main className="min-h-full flex-1 overflow-y-auto bg-base px-6 py-6 text-fg">
+    <main className="scroll-slim min-h-full flex-1 overflow-y-auto bg-base px-6 py-6 text-fg">
       <div className="mx-auto max-w-6xl">
-        <header className="mb-4 flex flex-wrap items-center gap-3">
-          <h1 className="text-lg font-semibold">▤ {t.dashboardTitle}</h1>
-          <a href="/" className="text-xs text-dim underline-offset-2 hover:text-fg hover:underline">
-            ← {t.dashBack}
-          </a>
-          <span className="ml-auto text-[11px] text-faint">{t.dashSub}</span>
-        </header>
+        <PageHeader icon="dashboard" title={t.dashboardTitle} subtitle={t.dashSub} backLabel={t.dashBack} />
 
-        {error && <p className="mb-3 text-xs text-red-600 dark:text-red-300">{error}</p>}
+        {error && (
+          <p className="mb-3 flex items-center gap-1.5 text-xs text-danger">
+            <Icon name="alert" size={13} /> {error}
+          </p>
+        )}
         {data && down && (
-          <p className="mb-3 rounded-lg border border-amber-700/40 bg-amber-950/20 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
-            {t.dashUnavailable}
+          <p className="mb-3 flex items-center gap-1.5 rounded-xl border border-warn/30 bg-warn/10 px-3.5 py-2.5 text-xs text-warn">
+            <Icon name="alert" size={14} /> {t.dashUnavailable}
           </p>
         )}
 
         <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6">
           {cards.map((c) => (
-            <div key={c.label} className="rounded-xl border border-line bg-panel px-3 py-2.5">
-              <p className="text-[11px] text-dim">{c.label}</p>
-              <p className="mt-1 truncate text-xl font-semibold tabular-nums">
+            <div key={c.label} className="rounded-xl border border-line bg-panel px-3.5 py-3 shadow-card">
+              <p className="text-[11px] text-faint">{c.label}</p>
+              <p className="mt-1 truncate text-xl font-semibold tabular-nums text-fg">
                 {data ? c.value : "…"}
               </p>
             </div>
@@ -85,56 +85,47 @@ export default function DashboardPage() {
 
         {data && !down && (
           <>
-            <section className="mt-4 rounded-xl border border-line bg-panel p-4">
+            <section className="mt-4">
               <ChartBlock
                 chart={barSpec("dash:daily", t.dashDaily, data.daily, (r) => r.projects, "int")}
               />
             </section>
 
-            <div className="mt-4 grid gap-4 lg:grid-cols-2">
-              <section className="rounded-xl border border-line bg-panel p-4">
-                <ChartBlock
-                  chart={barSpec("dash:region", t.dashRegionTop, data.top.region,
-                                 (r) => r.projects, "int")}
-                />
-              </section>
-              <section className="rounded-xl border border-line bg-panel p-4">
-                <ChartBlock
-                  chart={barSpec("dash:subject", t.dashSubjectTop, data.top.subject,
-                                 (r) => r.projects, "int")}
-                />
-              </section>
-              <section className="rounded-xl border border-line bg-panel p-4">
-                <ChartBlock
-                  chart={barSpec("dash:purchaser", t.dashPurchaserTop, data.top.purchaser,
-                                 (r) => r.amount / YI, "float")}
-                />
-                <p className="mt-2 text-[11px] text-faint">{t.dashAmountNote}</p>
-              </section>
-              <section className="rounded-xl border border-line bg-panel p-4">
-                <ChartBlock
-                  chart={barSpec("dash:supplier", t.dashSupplierTop, data.top.supplier,
-                                 (r) => r.amount / YI, "float")}
-                />
-                <p className="mt-2 text-[11px] text-faint">{t.dashAmountNote}</p>
-              </section>
+            <div className="mt-1 grid gap-3 lg:grid-cols-2">
+              <ChartBlock
+                chart={barSpec("dash:region", t.dashRegionTop, data.top.region,
+                               (r) => r.projects, "int")}
+              />
+              <ChartBlock
+                chart={barSpec("dash:subject", t.dashSubjectTop, data.top.subject,
+                               (r) => r.projects, "int")}
+              />
+              <ChartBlock
+                chart={barSpec("dash:purchaser", t.dashPurchaserTop, data.top.purchaser,
+                               (r) => r.amount / YI, "float")}
+              />
+              <ChartBlock
+                chart={barSpec("dash:supplier", t.dashSupplierTop, data.top.supplier,
+                               (r) => r.amount / YI, "float")}
+              />
             </div>
+            {/* 异常值注释只出一次（原来两张金额榜各挂一遍） */}
+            <p className="mt-2 px-1 text-[11px] text-faint">{t.dashAmountNote}</p>
 
-            <div className="mt-4 grid gap-3 md:grid-cols-3">
-              <div className="rounded-xl border border-line bg-panel px-3 py-2.5">
-                <p className="text-[11px] text-dim">{t.dashFeedback}</p>
-                <p className="mt-1 text-xl font-semibold tabular-nums">
-                  👍 {nf(data.feedback.up)} · 👎 {nf(data.feedback.down)}
+            <div className="mt-3 grid gap-3 md:grid-cols-2">
+              <div className="rounded-xl border border-line bg-panel px-4 py-3 shadow-card">
+                <p className="text-[11px] text-faint">{t.dashFeedback}</p>
+                <p className="mt-1 flex items-center gap-3 text-xl font-semibold tabular-nums">
+                  <span className="flex items-center gap-1 text-ok"><Icon name="thumb-up" size={16} />{nf(data.feedback.up)}</span>
+                  <span className="flex items-center gap-1 text-danger"><Icon name="thumb-down" size={16} />{nf(data.feedback.down)}</span>
                 </p>
               </div>
-              <div className="rounded-xl border border-line bg-panel px-3 py-2.5">
-                <p className="text-[11px] text-dim">{t.dashSends}</p>
+              <div className="rounded-xl border border-line bg-panel px-4 py-3 shadow-card">
+                <p className="text-[11px] text-faint">{t.dashSends}</p>
                 <p className="mt-1 text-xl font-semibold tabular-nums">
                   {nf(data.traffic.sends)}
                   {data.traffic.send_errors > 0 && (
-                    <span className="ml-2 text-xs text-amber-600 dark:text-amber-400">
-                      5xx {nf(data.traffic.send_errors)}
-                    </span>
+                    <span className="ml-2 text-xs text-warn">5xx {nf(data.traffic.send_errors)}</span>
                   )}
                 </p>
                 <p className="mt-1 text-[11px] text-faint">{t.dashSendsNote}</p>

@@ -210,7 +210,8 @@ def test_need_more_triggers_extra_tool_round() -> None:
     assert len(plain_calls(chat)) == 1                  # 反思恰一次（第 2 轮不再反思）
     rounds = stream_rounds(chat)
     # FakeChat 记录同一 messages 列表引用 → 按「存在性」断言注入（末项会随轮次增长）
-    hints = [m for m in rounds[1]["messages"] if m.get("role") == "system"
+    # 2026-11-30：中途提示改用 user 角色末尾追加（避免严格模板 system 非首位 500 + 保 prompt 缓存）
+    hints = [m for m in rounds[1]["messages"] if m.get("role") == "user"
              and REFLECT_SECTION_PREFIX in str(m.get("content"))]
     assert len(hints) == 1 and "缺少维保响应时限" in hints[0]["content"]
 

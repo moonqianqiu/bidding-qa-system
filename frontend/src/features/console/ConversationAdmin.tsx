@@ -13,6 +13,7 @@ import {
 } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { Overlay } from "./UserAdmin";
+import Icon from "@/components/Icon";
 
 const PAGE = 50; // 服务端分页页长（PRD「维护后台」要求分页）
 
@@ -129,30 +130,28 @@ export default function ConversationAdmin() {
     row.owner ?? t.machineDomain;
 
   const btnGhost =
-    "rounded-lg border border-line px-2 py-1 text-xs text-dim hover:text-fg disabled:cursor-not-allowed disabled:opacity-40";
+    "rounded-lg border border-line px-2.5 py-1 text-xs text-dim transition hover:bg-panel-2 hover:text-fg disabled:cursor-not-allowed disabled:opacity-40";
 
   return (
-    <section className="rounded-xl border border-line bg-panel p-4">
+    <section className="rounded-2xl border border-line bg-panel p-4 shadow-card">
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="text-sm font-semibold text-fg">{t.convAdminTitle}</h3>
         <input
           value={q}
           onChange={(e) => onSearch(e.target.value)}
           placeholder={t.convSearchPlaceholder}
-          className="min-w-40 flex-1 rounded-lg border border-line bg-base px-3 py-1.5 text-xs text-fg placeholder:text-faint focus:outline-none"
+          className="focus-ring min-w-40 flex-1 rounded-xl border border-line bg-panel-2 px-3 py-1.5 text-xs text-fg outline-none placeholder:text-faint"
         />
         <button
-          className={`rounded-lg px-2 py-1 text-xs transition ${
-            selecting
-              ? "bg-accent text-white"
-              : "border border-line text-dim hover:text-fg"
+          className={`flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-medium transition ${
+            selecting ? "brand-grad text-white shadow-sm" : "border border-line text-dim hover:bg-panel-2 hover:text-fg"
           }`}
           onClick={() => {
             setSelecting((v) => !v);
             setSelectedIds(new Set());
           }}
         >
-          ☑ {t.convSelect}
+          <Icon name="check" size={12} /> {t.convSelect}
         </button>
         <button className={btnGhost} disabled={busy} onClick={previewPurge}>
           {t.purgeEmptyBtn}
@@ -169,7 +168,7 @@ export default function ConversationAdmin() {
             setDateFrom(e.target.value);
             void load(0);
           }}
-          className="rounded-lg border border-line bg-base px-2 py-1 text-xs text-fg"
+          className="focus-ring rounded-lg border border-line bg-panel-2 px-2 py-1 text-xs text-fg outline-none"
         />
         <span>~</span>
         <input
@@ -179,7 +178,7 @@ export default function ConversationAdmin() {
             setDateTo(e.target.value);
             void load(0);
           }}
-          className="rounded-lg border border-line bg-base px-2 py-1 text-xs text-fg"
+          className="focus-ring rounded-lg border border-line bg-panel-2 px-2 py-1 text-xs text-fg outline-none"
         />
         {(dateFrom || dateTo) && (
           <button
@@ -215,7 +214,7 @@ export default function ConversationAdmin() {
       </div>
 
       {selecting && (
-        <div className="mt-2 flex items-center gap-2 rounded-lg border border-line bg-base px-3 py-1.5 text-xs">
+        <div className="mt-2 flex items-center gap-2 rounded-xl border border-line bg-panel-2 px-3 py-1.5 text-xs">
           <span className="text-dim">{t.convSelectedCount(selectedIds.size)}</span>
           <button
             className="text-dim hover:text-fg"
@@ -255,8 +254,8 @@ export default function ConversationAdmin() {
               role={selecting ? "button" : undefined}
             >
               {selecting && (
-                <span className="w-4 text-center text-accent">
-                  {selectedIds.has(row.id) ? "☑" : "☐"}
+                <span className="flex w-4 justify-center text-accent">
+                  {selectedIds.has(row.id) ? <Icon name="check" size={13} strokeWidth={2.6} /> : <span className="h-3 w-3 rounded border border-line-strong" />}
                 </span>
               )}
               <span className="min-w-0 flex-1 truncate text-fg" title={row.title}>
@@ -267,7 +266,7 @@ export default function ConversationAdmin() {
                   {t.noReplyBadge}
                 </span>
               )}
-              <span className="shrink-0 rounded bg-base px-1.5 py-0.5 text-faint">
+              <span className="shrink-0 rounded-md bg-panel-2 px-1.5 py-0.5 text-faint">
                 {ownerLabel(row)}
               </span>
               {/* 维护结果列（PRD 原文）：该会话收到的 👍/👎 数；0 是真实值（无人评过） */}

@@ -56,15 +56,20 @@ def test_setup_log_buffer_attaches_stderr_stream() -> None:
 
 
 def test_providers_never_leak_keys(settings_factory, monkeypatch) -> None:
-    """provider 边界（§3.1）：名册只回名字+模型，key 绝不出现；未知名/缺件档位不回传。"""
-    monkeypatch.setenv("CHAT_PROFILES", "fast")
+    """provider 边界（§3.1）：名册只回 name/label/model，key 绝不出现；
+    缺件档位整档不回传（只填一半=不显示空档）。"""
+    monkeypatch.setenv("CHAT_PROFILES", "fast,broken")
     monkeypatch.setenv("CHAT_FAST_BASE_URL", "https://fast.example.com/v1")
     monkeypatch.setenv("CHAT_FAST_API_KEY", "sk-secret-fast-1234567890")
     monkeypatch.setenv("CHAT_FAST_MODEL", "fast-model")
+    # 不设 _LABEL：显示名应回落到模型名（“直接用模型名”）
+    # broken 只配了 base_url，缺 key/model → 整档跳过
+    monkeypatch.setenv("CHAT_BROKEN_BASE_URL", "https://broken.example.com/v1")
     client = make_client(settings_factory)
     body = client.get("/api/system/providers").json()
     assert body["default_model"] == "test-model"
-    assert body["profiles"] == [{"name": "fast", "model": "fast-model"}]
+    assert body["default_label"] == "test-model"  # 未配 CHAT_LABEL → 回落 CHAT_MODEL
+    assert body["profiles"] == [{"name": "fast", "label": "fast-model", "model": "fast-model"}]
     assert "sk-secret-fast" not in json.dumps(body)  # key 绝不回传
     assert "api_key" not in json.dumps(body)  # 连字段名都不出现
 
@@ -194,6 +199,43 @@ def test_eval_runs_newest_first_and_agent_not_starved(settings_factory, monkeypa
     assert len(runs) == 20
     assert runs[0]["name"] == "agent_42.json"
     assert runs[0]["score"] == 1.0 and runs[0]["total"] == 42
+
+
+def test_eval_runs_limit_and_kind_filter(settings_factory, monkeypatch, tmp_path) -> None:
+    """2026-11-30：?kind= 过滤 + ?limit= 截断（两轨仪表盘按轨取全历史），
+    每行附带轻量 summary；limit=0 越界 → 422。"""
+    import os
+
+    import bidqa.api.eval_runs as mod
+
+    monkeypatch.setattr(mod, "_results_dir", lambda: tmp_path)
+    for i in range(5):
+        p = tmp_path / f"retrieval_{i}.json"
+        p.write_text(json.dumps({
+            "kind": "retrieval",
+            "summary": {"total": i, "metrics_avg": {"recall@5": 1.0}},
+        }), encoding="utf-8")
+        os.utime(p, (1_700_000_000 + i, 1_700_000_000 + i))
+    for i in range(3):
+        p = tmp_path / f"agent_{i}.json"
+        p.write_text(json.dumps({
+            "kind": "agent",
+            "summary": {"total": i, "tool_selection_accuracy": 1.0, "hit_cap_rate": 0.0},
+        }), encoding="utf-8")
+        os.utime(p, (1_700_100_000 + i, 1_700_100_000 + i))
+
+    client = make_client(settings_factory)
+
+    agents = client.get("/api/eval/runs?kind=agent").json()["runs"]
+    assert len(agents) == 3
+    assert all(r["kind"] == "agent" for r in agents)
+    assert agents[0]["summary"]["tool_selection_accuracy"] == 1.0  # 轻量 summary 随行返回
+
+    limited = client.get("/api/eval/runs?limit=2").json()["runs"]
+    assert len(limited) == 2
+
+    # 参数校验失败 → 项目统一 400（RequestValidationError → 4001 语义）
+    assert client.get("/api/eval/runs?limit=0").status_code == 400
 
 
 def test_prune_cli(pg_client) -> None:  # noqa: ARG001

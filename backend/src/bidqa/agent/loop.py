@@ -45,6 +45,22 @@ from bidqa.tools.runner import ToolCall, ToolOutcome, ToolRunner
 
 MAX_ROUNDS = 4  # ≤4 轮（docs/02 C3）
 
+
+def normalize_system_messages(messages: list[dict]) -> list[dict]:
+    """发送给模型前归一化：把所有 `role=system` 消息合并成**一条置于最前**。
+
+    运行期会在对话中途追加 system 提示（触顶预警 / 自检补查 / 强制收口 / 重生成），
+    但部分严格模板（llama.cpp 的 Qwen 等）要求 system 只能在开头，否则直接
+    HTTP 500「System message must be at the beginning」（2026-11-30 实测）。
+    合并到首位既满足严格模板，又不丢任何提示语义。
+    """
+    sys_parts = [str(m.get("content") or "") for m in messages if m.get("role") == "system"]
+    if not sys_parts:
+        return messages
+    rest = [m for m in messages if m.get("role") != "system"]
+    merged = "\n\n".join(p for p in sys_parts if p)
+    return ([{"role": "system", "content": merged}] if merged else []) + rest
+
 EventFn = Callable[[str, dict[str, Any]], None]
 
 _GENERIC_CLARIFY = (
@@ -108,9 +124,12 @@ class AgentLoop:
             rounds += 1
             with span("agent.round", round=rounds):  # WP3：每轮一个 span（子树见 runner/rag 各自埋点）
                 if rounds >= MAX_ROUNDS - 1 and rounds > 1:
-                    # 触顶预警（hit_cap 治理）：倒数第二轮起提示模型收口
-                    messages.append({"role": "system", "content":
-                        f"已进行 {rounds - 1} 轮取数，最多还剩 {MAX_ROUNDS - rounds} 轮。"
+                    # 触顶预警（hit_cap 治理）：倒数第二轮起提示模型收口。
+                    # 用 user 角色**追加在末尾**（非 system）：既满足严格模板（system 只能
+                    # 在开头，Qwen/llama.cpp 否则 500），又不改动 leading system，保住
+                    # LLM prompt 前缀缓存（2026-11-30）。
+                    messages.append({"role": "user", "content":
+                        f"【系统提示】已进行 {rounds - 1} 轮取数，最多还剩 {MAX_ROUNDS - rounds} 轮。"
                         "除非缺少关键维度数据，否则请基于已有结果直接作答。"})
                 events("status", {"stage": "分析中"})
                 kind, payload_a, payload_b = self._stream_round(
@@ -167,8 +186,8 @@ class AgentLoop:
             observations_summary=summarize_observations(outcomes))
         if need_more and hint:
             result.reflected = True
-            messages.append({"role": "system", "content":
-                             REFLECT_HINT_SECTION.format(hint=hint)})
+            messages.append({"role": "user", "content":
+                             f"【系统提示】{REFLECT_HINT_SECTION.format(hint=hint)}"})
         return True
 
     def _hit_cap(self, messages: list[dict], mounted: ToolRegistry, names: set[str],
@@ -177,7 +196,7 @@ class AgentLoop:
         """轮次用尽（C3）：注入收口提示 → 无工具强制生成 → 收尾。纯搬移自 `run`。"""
         result.hit_cap = True
         result.rounds = rounds
-        messages.append({"role": "system", "content": HIT_CAP_SECTION})
+        messages.append({"role": "user", "content": f"【系统提示】{HIT_CAP_SECTION}"})
         events("status", {"stage": "生成中"})
         text = self._stream_plain(messages, events)
         return self._finalize(text, messages, names, result, rounds, events, t0,
@@ -232,7 +251,8 @@ class AgentLoop:
         with span("llm.chat_stream", model=getattr(self.chat, "model", ""),
                   round=rounds) as llm_span:
             for kind, payload in self.chat.chat_stream_round(
-                    messages, mounted.openai_schemas(), temperature=self.temperature):
+                    normalize_system_messages(messages), mounted.openai_schemas(),
+                    temperature=self.temperature):
                 if kind == "content":
                     content_parts.append(payload)
                     events("token", {"text": payload})
@@ -275,8 +295,8 @@ class AgentLoop:
         events("status", {"stage": "向您确认"})
         result.rounds = 1
         try:
-            msg = self.chat.chat_tools(messages, mounted.openai_schemas(),
-                                       temperature=self.temperature)
+            msg = self.chat.chat_tools(normalize_system_messages(messages),
+                                       mounted.openai_schemas(), temperature=self.temperature)
         except Exception:
             msg = {}
         question = _GENERIC_CLARIFY_EN if lang == "en" else _GENERIC_CLARIFY
@@ -319,7 +339,8 @@ class AgentLoop:
         """
         parts: list[str] = []
         try:
-            for chunk in self.chat.chat_stream(messages, temperature=self.temperature):
+            for chunk in self.chat.chat_stream(normalize_system_messages(messages),
+                                                temperature=self.temperature):
                 parts.append(chunk)
                 events("token", {"text": chunk})
         except Exception:
@@ -327,7 +348,7 @@ class AgentLoop:
         text = "".join(parts)
         if text.strip():
             return text
-        text = str(self.chat.chat(messages, temperature=self.temperature))
+        text = str(self.chat.chat(normalize_system_messages(messages), temperature=self.temperature))
         events("token", {"text": text})
         return text
 
@@ -364,8 +385,8 @@ class AgentLoop:
                                                                   ensure_ascii=False)}}]})
                 messages.append(outcomes[0].as_tool_message(fake_id))
                 events("status", {"stage": "分析中"})
-                msg = self.chat.chat_tools(messages, mounted.openai_schemas(),
-                                           temperature=self.temperature)
+                msg = self.chat.chat_tools(normalize_system_messages(messages),
+                                           mounted.openai_schemas(), temperature=self.temperature)
                 text = str(msg.get("content") or "")
                 if leaks.detect_leak(text, names):
                     text = leaks.sanitize(text, names)
@@ -409,11 +430,11 @@ class AgentLoop:
 
     def _regenerate(self, messages: list[dict], names: list[str]) -> tuple[str, bool]:
         """重生成一次（附反泄漏指令）；仍泄漏则净化保底。返回 (文本, 是否净化)。"""
-        nudged = messages + [{"role": "system", "content":
-                              "注意：正文严禁出现任何工具调用语法（调用X(…)/tool_calls JSON/"
-                              "```tool 栅栏/<tool_call> 标签/DSML 特殊 token（<｜DSML｜…））。"
-                              "直接给出面向用户的回答。"}]
-        text = str(self.chat.chat(nudged, temperature=self.temperature))
+        nudged = messages + [{"role": "user", "content":
+                              "【系统提示】注意：正文严禁出现任何工具调用语法（调用X(…)/"
+                              "tool_calls JSON/```tool 栅栏/<tool_call> 标签/DSML 特殊 "
+                              "token（<｜DSML｜…））。直接给出面向用户的回答。"}]
+        text = str(self.chat.chat(normalize_system_messages(nudged), temperature=self.temperature))
         if leaks.detect_leak(text, names):
             return leaks.sanitize(text, names), True
         return text, False

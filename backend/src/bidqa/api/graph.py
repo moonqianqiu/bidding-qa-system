@@ -52,3 +52,27 @@ def graph_neighborhood(
     key = f"nb:{subject}:{suppliers}:{purchasers}"
     return _cached(key, lambda: view.neighborhood(
         subject, suppliers=suppliers, purchasers=purchasers))
+
+
+_KIND_RE = "^(subject|supplier|purchaser)$"
+
+
+@router.get("/api/graph/entities")
+def graph_entities(
+    kind: str = Query(default="subject", pattern=_KIND_RE),
+    limit: int = Query(default=20, ge=1, le=100),
+) -> dict[str, Any]:
+    """实体榜（按类型）：subject/supplier/purchaser → 图页“中心类型”下拉。"""
+    return _cached(f"entities:{kind}:{limit}", lambda: view.top_entities(kind, limit))
+
+
+@router.get("/api/graph/neighborhood_general")
+def graph_neighborhood_general(
+    kind: str = Query(default="subject", pattern=_KIND_RE),
+    name: str = Query(min_length=1, max_length=100),
+    limit: int = Query(default=25, ge=1, le=100),
+    skip: int = Query(default=0, ge=0, le=100_000),
+) -> dict[str, Any]:
+    """任意类型实体的一层邻域（点击节点换中心反复钻取；skip 分批看更多邻居）。"""
+    key = f"nbg:{kind}:{name}:{limit}:{skip}"
+    return _cached(key, lambda: view.neighborhood_general(kind, name, limit=limit, skip=skip))

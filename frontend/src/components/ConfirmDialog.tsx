@@ -3,6 +3,7 @@
 // 通用确认弹窗（防手滑）：删除会话等不可逆操作先过这里；Esc 关闭，取消键默认聚焦。
 
 import { useEffect } from "react";
+import Icon from "./Icon";
 
 export default function ConfirmDialog({
   title,
@@ -29,20 +30,27 @@ export default function ConfirmDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xs rounded-2xl border border-line bg-base p-5 shadow-2xl"
+        className="w-full max-w-sm rounded-2xl border border-line bg-panel p-5 shadow-pop"
         onClick={(e) => e.stopPropagation()}
       >
-        <h3 className="text-sm font-semibold text-fg">{title}</h3>
-        <p className="mt-2 text-xs leading-5 text-dim">{body}</p>
-        <div className="mt-4 flex justify-end gap-2">
+        <div className="flex items-start gap-3">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-danger/10 text-danger">
+            <Icon name="alert" size={18} />
+          </span>
+          <div className="min-w-0">
+            <h3 className="text-sm font-semibold text-fg">{title}</h3>
+            <p className="mt-1.5 text-xs leading-5 text-dim">{body}</p>
+          </div>
+        </div>
+        <div className="mt-5 flex justify-end gap-2">
           <button
             autoFocus
             onClick={onClose}
-            className="rounded-lg border border-line px-3 py-1.5 text-xs text-dim hover:text-fg"
+            className="focus-ring rounded-xl border border-line px-3.5 py-2 text-xs font-medium text-dim transition hover:bg-panel-2 hover:text-fg"
           >
             {cancelLabel}
           </button>
@@ -51,7 +59,7 @@ export default function ConfirmDialog({
               onConfirm();
               onClose();
             }}
-            className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-500 dark:bg-red-800 dark:text-red-100 dark:hover:bg-red-700"
+            className="rounded-xl bg-danger px-3.5 py-2 text-xs font-medium text-white transition hover:opacity-90"
           >
             {confirmLabel}
           </button>

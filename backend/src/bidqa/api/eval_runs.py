@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
 
 from bidqa.config import Settings, get_settings
@@ -30,31 +30,43 @@ def _404() -> JSONResponse:
 
 
 @router.get("/api/eval/runs")
-def list_runs(settings: Settings = Depends(get_settings)) -> Any:
-    # 按**修改时间**倒序取最近 20 条。曾经是「文件名排序取末 20」——`agent_*` 恒排在
+def list_runs(
+    limit: int = Query(default=20, ge=1, le=500),
+    kind: str | None = Query(default=None),
+    settings: Settings = Depends(get_settings),
+) -> Any:
+    # 按**修改时间**倒序。曾经是「文件名排序取末 20」——`agent_*` 恒排在
     # `retrieval_*` 之前，快照一多就被挤出列表，页面上永远看不到 Agent 跑批
     # （2026-11-28 实测：42/42 那条不在列表里）。mtime = 最近一次评测，语义更对。
+    # 2026-11-30：加 `?limit=`/`?kind=`（前端两轨仪表盘要按轨取全历史，默认仍 20 条）；
+    # 每行附带轻量 `summary`，前端总览/趋势/列表无需逐条拉详情（详情仍走 /{name}）。
     files = sorted(_results_dir().glob("*.json"),
-                   key=lambda p: p.stat().st_mtime, reverse=True)[:20]
-    runs = []
+                   key=lambda p: p.stat().st_mtime, reverse=True)
+    runs: list[dict[str, Any]] = []
     for path in files:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-            summary = data.get("summary", {})
-            score = summary.get("avg_score")  # P2-15：avg_score=0（真零分）不被 or 链回退吞掉
-            if score is None:
-                score = summary.get("tool_selection_accuracy")
-            runs.append({
-                "name": path.name,
-                "kind": data.get("kind", ""),
-                "total": summary.get("total"),
-                "score": score,
-                "hit_cap_rate": summary.get("hit_cap_rate"),
-                "link": (data.get("env") or {}).get("link", ""),
-            })
         except Exception:
             continue
-    return {"runs": runs}  # 条数上限已由文件列表切片控制（20），顺序=最近在前
+        run_kind = data.get("kind", "")
+        if kind and run_kind != kind:
+            continue
+        summary = data.get("summary", {})
+        score = summary.get("avg_score")  # P2-15：avg_score=0（真零分）不被 or 链回退吞掉
+        if score is None:
+            score = summary.get("tool_selection_accuracy")
+        runs.append({
+            "name": path.name,
+            "kind": run_kind,
+            "total": summary.get("total"),
+            "score": score,
+            "hit_cap_rate": summary.get("hit_cap_rate"),
+            "link": (data.get("env") or {}).get("link", ""),
+            "summary": summary,  # 轻量指标（总览/趋势/列表用）；完整 cases 走 /{name}
+        })
+        if len(runs) >= limit:
+            break
+    return {"runs": runs}  # 顺序=最近在前；条数上限=limit（默认 20）
 
 
 @router.get("/api/eval/runs/{name}")

@@ -73,7 +73,8 @@ export const logout = () =>
 
 export type Providers = {
   default_model: string;
-  profiles: { name: string; model: string }[];
+  default_label?: string;
+  profiles: { name: string; label?: string; model: string }[];
 };
 
 // A12：档位列表（后端只回名字与模型，无 key）
@@ -251,6 +252,41 @@ export const getGraphNeighborhood = (subject: string, suppliers = 25, purchasers
       `&suppliers=${suppliers}&purchasers=${purchasers}`,
   );
 
+// 三中心通用（2026-11-30）：以 subject/supplier/purchaser 任一类型为中心看一层邻域
+export type GraphEntityKind = "subject" | "supplier" | "purchaser";
+
+export type GraphEntities =
+  | { kind: GraphEntityKind; entities: { label: string; projects: number; amount: number }[] }
+  | { status: "不可用" };
+
+export type GraphGeneral =
+  | {
+      center: { kind: GraphEntityKind; name: string };
+      nodes: GraphNode[];
+      edges: { source: string; target: string; type: string; weight: number }[];
+      stats: {
+        projects: number;
+        amount: number;
+        counts: Record<string, number>;
+        truncated: boolean;
+        has_more?: boolean;
+        skip?: number;
+        limit?: number;
+      };
+    }
+  | { status: "不可用" };
+
+export const getGraphEntities = (kind: GraphEntityKind, limit = 20) =>
+  jfetch<GraphEntities>(`/api/graph/entities?kind=${kind}&limit=${limit}`);
+
+export const getGraphNeighborhoodGeneral = (
+  kind: GraphEntityKind, name: string, limit = 25, skip = 0,
+) =>
+  jfetch<GraphGeneral>(
+    `/api/graph/neighborhood_general?kind=${kind}&name=${encodeURIComponent(name)}` +
+      `&limit=${limit}&skip=${skip}`,
+  );
+
 // 运行时快照（KPI uptime/请求/错误 + 运行时区块）
 export type Metrics = {
   uptime_s: number;
@@ -261,6 +297,33 @@ export type Metrics = {
 };
 
 export const getMetrics = () => jfetch<Metrics>("/api/system/metrics");
+
+// 评测快照（A10）：列表 + 单快照详情（详情含 summary/cases，用于两轨质量仪表盘）
+export type EvalRun = {
+  name: string;
+  kind: string;
+  total: number | null;
+  score: number | null;
+  hit_cap_rate: number | null;
+  link: string;
+  summary?: Record<string, any>; // 轻量指标（总览/趋势/列表用）
+};
+export type EvalDetail = {
+  kind?: string;
+  env?: Record<string, unknown>;
+  summary?: Record<string, any>;
+  cases?: Record<string, any>[];
+  failed_cases?: Record<string, any>[];
+};
+export const getEvalRuns = (params?: { limit?: number; kind?: string }) => {
+  const q = new URLSearchParams();
+  if (params?.limit != null) q.set("limit", String(params.limit));
+  if (params?.kind) q.set("kind", params.kind);
+  const qs = q.toString();
+  return jfetch<{ runs: EvalRun[] }>(`/api/eval/runs${qs ? `?${qs}` : ""}`);
+};
+export const getEvalRun = (name: string) =>
+  jfetch<EvalDetail>(`/api/eval/runs/${encodeURIComponent(name)}`);
 
 // 内存日志环（控制台日志区块 5s 轮询）
 export type LogEntry = { ts: string; level: string; name: string; message: string };
@@ -361,5 +424,41 @@ export const purgeEmptyConversations = (dryRun: boolean) =>
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ dry_run: dryRun }),
+    },
+  );
+
+// ── 高级设置：.env 表单化读写（admin-only；密钥不回显，留空=不修改）──
+export type EnvKind = "str" | "int" | "float" | "bool" | "secret";
+
+export type EnvItem = {
+  key: string;
+  group: string;
+  kind: EnvKind;
+  optional?: boolean;
+  is_set: boolean;
+  requires_restart?: boolean;
+  value?: string; // 密钥项无此字段（只回 is_set）
+};
+
+export type EnvGroup = { id: string; profile?: string };
+
+export type EnvSettings = {
+  groups: EnvGroup[];
+  items: EnvItem[];
+  env_file: string;
+  restart_required_after_save: boolean;
+  restart_pending?: boolean; // true=本进程内已保存过、等待重启生效
+};
+
+export const getEnvSettings = () =>
+  jfetch<EnvSettings>("/api/system/settings/env");
+
+export const updateEnvSettings = (updates: Record<string, string>) =>
+  jfetch<{ applied: string[]; needs_restart: string[]; restart_required: boolean; restart_pending?: boolean }>(
+    "/api/system/settings/env",
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ updates }),
     },
   );

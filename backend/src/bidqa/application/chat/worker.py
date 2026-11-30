@@ -63,7 +63,7 @@ class ChatJobError(RuntimeError):
 
     def __init__(self, cause: Exception):
         self.cause = cause
-        super().__init__(f"数据源降级/不可用: {type(cause).__name__}: {cause}")
+        super().__init__(f"服务暂不可用: {cause}")
 
 
 _shared_runner: ToolRunner | None = None
@@ -95,6 +95,18 @@ def _run_chat_turn(job: ChatJob, emit: EventFn, t0: float) -> JobOutcome:
     try:
         return _run_main(job, emit)
     except Exception as exc:
+        # 选中的模型端点本身报错（HTTP 4xx/5xx，如某些部署不支持 tool-calling）：
+        # **直接显式报错（5031）**，不要再用同一个坏档去降级直答——否则会产出
+        # 貌似合理的“知识库未包含”，把“模型不可用”误报成“知识库没数据”。
+        msg = str(exc)
+        if isinstance(exc, DataSourceError) and exc.source == "chat" and (
+                "HTTP 5" in msg or "HTTP 4" in msg):
+            logger.warning("所选模型档 %s 调用失败（上游 HTTP 错误）：%s",
+                           job.provider or "默认", msg[:300])
+            code = "500" if "HTTP 5" in msg else "4xx"
+            raise ChatJobError(RuntimeError(
+                f"所选模型（{job.provider or '默认'}）调用失败（上游 HTTP {code}）。"
+                "请切换其它模型，或检查该档端点/模型是否支持工具调用。")) from exc
         try:
             emit("reset", {"reason": "agent_fallback"})  # P2-32：清空已流半截正文再降级（与 _stream_plain 断流即收口径对齐）
             result = direct_rag_answer(job.message, job.lang, job.image_refs,

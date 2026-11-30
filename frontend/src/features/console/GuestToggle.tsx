@@ -32,7 +32,7 @@ export default function GuestToggle({
   };
 
   return (
-    <section className="rounded-xl border border-line bg-panel p-4">
+    <section className="rounded-2xl border border-line bg-panel p-4 shadow-card">
       <div className="flex items-center justify-between">
         <h3 className="text-sm font-semibold text-fg">{t.guestToggleTitle}</h3>
         <button
@@ -40,7 +40,7 @@ export default function GuestToggle({
           disabled={busy}
           aria-pressed={enabled}
           className={`relative h-6 w-11 rounded-full transition disabled:opacity-50 ${
-            enabled ? "bg-emerald-600" : "bg-zinc-400 dark:bg-zinc-600"
+            enabled ? "bg-ok" : "bg-line-strong"
           }`}
           title={enabled ? t.guestOn : t.guestOff}
         >

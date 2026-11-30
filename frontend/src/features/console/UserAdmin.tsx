@@ -13,6 +13,7 @@ import {
 } from "@/lib/api";
 import { getUser } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
+import Icon from "@/components/Icon";
 
 type Dialog =
   | { mode: "create" }
@@ -88,12 +89,12 @@ export default function UserAdmin() {
   };
 
   const inputCls =
-    "w-full rounded-lg border border-line bg-panel px-3 py-2 text-sm text-fg placeholder:text-faint focus:outline-none";
+    "w-full rounded-xl border border-line bg-panel-2 px-3 py-2 text-sm text-fg placeholder:text-faint outline-none focus:border-accent/50";
   const btnGhost =
-    "rounded-lg border border-line px-2 py-1 text-xs text-dim hover:text-fg disabled:cursor-not-allowed disabled:opacity-40";
+    "rounded-lg border border-line px-2.5 py-1 text-xs text-dim transition hover:bg-panel-2 hover:text-fg disabled:cursor-not-allowed disabled:opacity-40";
 
   return (
-    <section className="rounded-xl border border-line bg-panel p-4">
+    <section className="rounded-2xl border border-line bg-panel p-4 shadow-card">
       <div className="flex items-center justify-between">
         <h3 className="text-sm font-semibold text-fg">{t.usersTitle}</h3>
         <button
@@ -101,7 +102,7 @@ export default function UserAdmin() {
             setNotice("");
             setDialog({ mode: "create" });
           }}
-          className="rounded-lg bg-accent px-3 py-1 text-xs font-medium text-white hover:opacity-90"
+          className="brand-grad rounded-xl px-3 py-1 text-xs font-medium text-white shadow-card transition hover:brightness-110"
         >
           {t.userCreateBtn}
         </button>
@@ -125,11 +126,11 @@ export default function UserAdmin() {
                 <td className="py-1.5 pr-3 text-dim">{u.sessions}</td>
                 <td className="py-1.5 pr-3">
                   {u.disabled ? (
-                    <span className="rounded bg-red-500/10 px-1.5 py-0.5 text-red-600 dark:text-red-300">
+                    <span className="rounded-md bg-danger/10 px-1.5 py-0.5 text-danger">
                       {t.userDisabledState}
                     </span>
                   ) : (
-                    <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-emerald-600 dark:text-emerald-300">
+                    <span className="rounded-md bg-ok/10 px-1.5 py-0.5 text-ok">
                       {t.userActiveState}
                     </span>
                   )}
@@ -196,13 +197,13 @@ export default function UserAdmin() {
           </label>
           <div className="mt-3">
             <p className="text-xs text-faint">{t.userRoleCol}</p>
-            <div className="mt-1 flex gap-1 rounded-lg border border-line bg-base p-1">
+            <div className="mt-1 flex gap-1 rounded-xl border border-line bg-panel-2 p-1">
               {(["user", "admin"] as const).map((r) => (
                 <button
                   key={r}
                   onClick={() => setRole(r)}
-                  className={`flex-1 rounded-md px-2 py-1.5 text-xs transition ${
-                    role === r ? "bg-accent text-white" : "text-dim hover:text-fg"
+                  className={`flex-1 rounded-lg px-2 py-1.5 text-xs font-medium transition ${
+                    role === r ? "brand-grad text-white shadow-sm" : "text-dim hover:text-fg"
                   }`}
                 >
                   {r === "user" ? t.roleUser : t.roleAdmin}
@@ -292,17 +293,21 @@ export function Overlay({
   }, [onClose]);
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-sm rounded-2xl border border-line bg-base p-5 shadow-2xl"
+        className="w-full max-w-sm rounded-2xl border border-line bg-panel p-5 shadow-pop"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-semibold text-fg">{title}</h3>
-          <button onClick={onClose} className="text-faint hover:text-fg" title="✕">
-            ✕
+          <button
+            onClick={onClose}
+            className="rounded-lg p-1 text-faint transition hover:bg-panel-2 hover:text-fg"
+            title="✕"
+          >
+            <Icon name="x" size={16} />
           </button>
         </div>
         <div className="mt-3">{children}</div>

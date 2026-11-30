@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     CHAT_BASE_URL: str = ""
     CHAT_API_KEY: str = ""
     CHAT_MODEL: str = ""
+    CHAT_LABEL: str = ""  # 主槽位显示别名（前端模型切换器显示用；不填=显示 CHAT_MODEL）
     QDRANT_URL: str = ""
     QDRANT_COLLECTION: str = "bidqa_knowledge_v2"  # 版本化集合名（docs/01 §4.1）；v2=sparse_bm25 烘焙 BM25 权重（NIGHT-042）。v1 集合 2026-11-23 已删除：旧配置写 v1 会指向不存在集合
     QDRANT_API_KEY: str = ""
@@ -216,8 +217,11 @@ class Settings(BaseSettings):
                 "base_url": lookup(f"{upper}_BASE_URL"),
                 "api_key": lookup(f"{upper}_API_KEY"),
                 "model": lookup(f"{upper}_MODEL"),
+                # 显示别名（可选；不填=前端回落用 name，不回传任何敏感值）
+                "label": lookup(f"{upper}_LABEL"),
             }
-            if all(profile.values()):
+            # 三件套齐备才算有效档（label 可选；缺件档位整档跳过，前端不显示空档）
+            if profile["base_url"] and profile["api_key"] and profile["model"]:
                 out[name] = profile
         return out
 

@@ -5,25 +5,29 @@
 
 import { useEffect } from "react";
 import { useI18n } from "@/lib/i18n";
-import type { Providers } from "@/lib/api";
+import Icon, { type IconName } from "./Icon";
 
 export type ThemeMode = "dark" | "light" | "system";
 
-const THEMES: ThemeMode[] = ["dark", "light", "system"];
+const THEMES: { mode: ThemeMode; icon: IconName }[] = [
+  { mode: "dark", icon: "moon" },
+  { mode: "light", icon: "sun" },
+  { mode: "system", icon: "monitor" },
+];
+
+const seg = "flex gap-1 rounded-xl border border-line bg-panel-2 p-1";
+const segItem = (active: boolean) =>
+  `flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium transition ${
+    active ? "brand-grad text-white shadow-sm" : "text-dim hover:text-fg"
+  }`;
 
 export default function SettingsDialog({
   themeMode,
   onTheme,
-  providers,
-  provider,
-  onProvider,
   onClose,
 }: {
   themeMode: ThemeMode;
   onTheme: (mode: ThemeMode) => void;
-  providers: Providers | null;
-  provider: string; // "" = 默认槽位
-  onProvider: (name: string) => void;
   onClose: () => void;
 }) {
   const { lang, t, setLang } = useI18n();
@@ -38,81 +42,49 @@ export default function SettingsDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-sm rounded-2xl border border-line bg-base p-5 shadow-2xl"
+        className="w-full max-w-sm rounded-2xl border border-line bg-panel p-5 shadow-pop"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-fg">{t.settingsTitle}</h3>
-          <button onClick={onClose} className="text-faint hover:text-fg" title="✕">
-            ✕
+          <h3 className="flex items-center gap-2 text-sm font-semibold text-fg">
+            <Icon name="settings" size={16} className="text-accent" />
+            {t.settingsTitle}
+          </h3>
+          <button
+            onClick={onClose}
+            className="rounded-lg p-1 text-faint transition hover:bg-panel-2 hover:text-fg"
+            title="✕"
+            aria-label="close"
+          >
+            <Icon name="x" size={16} />
           </button>
         </div>
-        <div className="mt-4 space-y-4">
+        <div className="mt-5 space-y-4">
           <section>
-            <p className="text-xs text-faint">{t.appearance}</p>
-            <div className="mt-2 flex gap-1 rounded-lg border border-line bg-panel p-1">
-              {THEMES.map((mode) => (
-                <button
-                  key={mode}
-                  onClick={() => onTheme(mode)}
-                  className={`flex-1 rounded-md px-2 py-1.5 text-xs transition ${
-                    themeMode === mode ? "bg-accent text-white" : "text-dim hover:text-fg"
-                  }`}
-                >
+            <p className="mb-2 text-xs font-medium text-faint">{t.appearance}</p>
+            <div className={seg}>
+              {THEMES.map(({ mode, icon }) => (
+                <button key={mode} onClick={() => onTheme(mode)} className={segItem(themeMode === mode)}>
+                  <Icon name={icon} size={14} />
                   {mode === "dark" ? t.themeDark : mode === "light" ? t.themeLight : t.themeSystem}
                 </button>
               ))}
             </div>
           </section>
           <section>
-            <p className="text-xs text-faint">{t.language}</p>
-            <div className="mt-2 flex gap-1 rounded-lg border border-line bg-panel p-1">
+            <p className="mb-2 text-xs font-medium text-faint">{t.language}</p>
+            <div className={seg}>
               {(["zh", "en"] as const).map((l) => (
-                <button
-                  key={l}
-                  onClick={() => setLang(l)}
-                  className={`flex-1 rounded-md px-2 py-1.5 text-xs transition ${
-                    lang === l ? "bg-accent text-white" : "text-dim hover:text-fg"
-                  }`}
-                >
+                <button key={l} onClick={() => setLang(l)} className={segItem(lang === l)}>
                   {l === "zh" ? t.langZh : t.langEn}
                 </button>
               ))}
             </div>
           </section>
-          {providers && providers.profiles.length > 1 && ( // A12：仅一组时隐藏切换器（审计：原 ≥1 组即显示，单组下拉=摆设）
-            <section>
-              <p className="text-xs text-faint">{t.modelLabel}</p>
-              <div className="mt-2 flex flex-col gap-1 rounded-lg border border-line bg-panel p-1">
-                <button
-                  onClick={() => onProvider("")}
-                  className={`rounded-md px-2 py-1.5 text-left text-xs transition ${
-                    provider === "" ? "bg-accent text-white" : "text-dim hover:text-fg"
-                  }`}
-                >
-                  {t.defaultModel(providers.default_model)}
-                </button>
-                {providers.profiles.map((p) => (
-                  <button
-                    key={p.name}
-                    onClick={() => onProvider(p.name)}
-                    className={`rounded-md px-2 py-1.5 text-left text-xs transition ${
-                      provider === p.name ? "bg-accent text-white" : "text-dim hover:text-fg"
-                    }`}
-                  >
-                    {p.name}
-                    <span className={`ml-2 text-[10px] ${provider === p.name ? "text-white/70" : "text-faint"}`}>
-                      {p.model}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </section>
-          )}
         </div>
       </div>
     </div>

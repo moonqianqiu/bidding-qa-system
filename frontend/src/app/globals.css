@@ -4,30 +4,52 @@
    预加载脚本（index.html）在渲染前定 class，避免闪白。 */
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* ── 设计令牌（现代精致 SaaS 风）──────────────────────────────
+   浅色：淡灰页面底 + 纯白卡片 + 靛蓝→紫主色；暗色：近黑底 + 深灰卡片。
+   所有组件只用语义 token，禁止硬编码十六进制色。 */
 :root {
   color-scheme: light;
-  --background: #ffffff;
-  --c-panel: #f4f4f5;   /* 面板/卡片底 */
-  --c-line: #e4e4e7;    /* 边框/分隔 */
-  --c-fg: #27272a;      /* 主文本 */
-  --c-dim: #52525b;     /* 次级文本 */
-  --c-faint: #a1a1aa;   /* 弱文本/占位 */
-  --c-accent: #0284c7;  /* 实色强调（用户气泡/主题徽标） */
+  --background: #f5f6f9;   /* 页面底 */
+  --c-panel: #ffffff;      /* 卡片/面板底 */
+  --c-panel-2: #f0f2f7;    /* 次级内嵌底（输入框/表头） */
+  --c-line: #e5e7ee;       /* 边框/分隔 */
+  --c-line-strong: #d4d7e1;
+  --c-fg: #16181d;         /* 主文本 */
+  --c-dim: #565a68;        /* 次级文本 */
+  --c-faint: #969cab;      /* 弱文本/占位 */
+  --c-accent: #4f46e5;     /* 主色（靛蓝） */
+  --c-accent-2: #7c3aed;   /* 渐变副色（紫） */
+  --c-accent-soft: #eef0ff;/* 主色淡底（选中/徽标） */
+  --c-ok: #059669;
+  --c-warn: #d97706;
+  --c-danger: #dc2626;
+  --c-ring: rgba(79, 70, 229, 0.28);
+  --sh-card: 0 1px 2px rgba(16, 18, 28, 0.04), 0 10px 30px -18px rgba(16, 18, 28, 0.18);
+  --sh-pop: 0 30px 70px -24px rgba(16, 18, 28, 0.42);
 }
 
 .dark {
   color-scheme: dark;
-  --background: #09090b; /* zinc-950 */
-  --c-panel: #1b1b1f;
-  --c-line: #2c2c31;
-  --c-fg: #e4e4e7;
-  --c-dim: #a1a1aa;
-  --c-faint: #61616a;
-  --c-accent: #0c4a6e;
+  --background: #0b0c10;
+  --c-panel: #141519;
+  --c-panel-2: #1b1d24;
+  --c-line: #262833;
+  --c-line-strong: #333644;
+  --c-fg: #e9eaef;
+  --c-dim: #a3a6b3;
+  --c-faint: #6a6d7b;
+  --c-accent: #6d6afc;
+  --c-accent-2: #a855f7;
+  --c-accent-soft: #1e2033;
+  --c-ok: #34d399;
+  --c-warn: #fbbf24;
+  --c-danger: #f87171;
+  --c-ring: rgba(109, 106, 252, 0.35);
+  --sh-card: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 12px 34px -20px rgba(0, 0, 0, 0.85);
+  --sh-pop: 0 34px 80px -26px rgba(0, 0, 0, 0.92);
 }
 
-/* 字体：原 Geist 网络字体已移除，改系统字体栈，零外网字体请求。
-   Geist 本无 CJK 字形（中文一直落系统字体），仅西文从 Geist 换为系统 UI 字体。 */
+/* 字体：系统字体栈，零外网字体请求（Geist 本无 CJK 字形）。 */
 :root {
   --font-app-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
     "Helvetica Neue", Arial, "Noto Sans", "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -37,13 +59,22 @@
 @theme inline {
   --color-base: var(--background);
   --color-panel: var(--c-panel);
+  --color-panel-2: var(--c-panel-2);
   --color-line: var(--c-line);
+  --color-line-strong: var(--c-line-strong);
   --color-fg: var(--c-fg);
   --color-dim: var(--c-dim);
   --color-faint: var(--c-faint);
   --color-accent: var(--c-accent);
+  --color-accent-2: var(--c-accent-2);
+  --color-accent-soft: var(--c-accent-soft);
+  --color-ok: var(--c-ok);
+  --color-warn: var(--c-warn);
+  --color-danger: var(--c-danger);
   --font-sans: var(--font-app-sans);
   --font-mono: var(--font-app-mono);
+  --shadow-card: var(--sh-card);
+  --shadow-pop: var(--sh-pop);
 }
 
 html {
@@ -54,4 +85,46 @@ body {
   background: var(--background);
   color: var(--c-fg);
   font-family: var(--font-app-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* 品牌渐变（主色→副色）：实色按钮/标志底、渐变文字两用。 */
+.brand-grad {
+  background-image: linear-gradient(135deg, var(--c-accent), var(--c-accent-2));
+}
+.text-grad {
+  background-image: linear-gradient(120deg, var(--c-accent), var(--c-accent-2));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* 细滚动条（侧栏会话列表 / 日志等容器）。 */
+.scroll-slim {
+  scrollbar-width: thin;
+  scrollbar-color: var(--c-line-strong) transparent;
+}
+.scroll-slim::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.scroll-slim::-webkit-scrollbar-thumb {
+  background: var(--c-line-strong);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+.scroll-slim::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::selection {
+  background: var(--c-ring);
+}
+
+/* 焦点环统一（键盘可达性）。 */
+.focus-ring:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--c-ring);
 }

@@ -138,10 +138,6 @@ export default function Home() {
         activeId={sessions.activeId}
         searchText={sessions.searchText}
         filteredConvos={sessions.filteredConvos}
-        healthLabel={
-          caps.healthOk === null ? t.healthChecking
-            : caps.healthOk ? t.healthOk : t.healthBad
-        }
         selecting={sessions.selecting}
         selectedIds={sessions.selectedIds}
         renamingId={sessions.renamingId}
@@ -171,6 +167,12 @@ export default function Home() {
           messages={active?.messages ?? []}
           streaming={stream.streaming}
           onFeedback={handleFeedback}
+          onSend={handleSend}
+          healthLabel={
+            caps.healthOk === null ? t.healthChecking
+              : caps.healthOk ? t.healthOk : t.healthBad
+          }
+          healthOk={caps.healthOk}
         />
         <Composer
           disabled={caps.healthOk === false}
@@ -188,6 +190,9 @@ export default function Home() {
           onRemoveAttachment={images.remove}
           onSend={handleSend}
           onStop={stream.stop}
+          providers={isGuest ? null : caps.providers}
+          provider={caps.provider}
+          onProvider={caps.setProvider}
         />
       </main>
 
@@ -195,9 +200,6 @@ export default function Home() {
         <SettingsDialog
           themeMode={themeMode}
           onTheme={setThemeMode}
-          providers={isGuest ? null : caps.providers} // 游客锁默认档：隐藏下拉
-          provider={caps.provider}
-          onProvider={caps.setProvider}
           onClose={() => setSettingsOpen(false)}
         />
       )}

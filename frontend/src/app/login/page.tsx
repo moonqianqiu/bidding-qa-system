@@ -8,6 +8,7 @@ import { useEffect, useState } from "react";
 import { clearAuth, getToken, setAuth, type AuthUser } from "@/lib/auth";
 import { getMe, jfetch, login, loginGuest, type SessionResponse } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
+import Icon from "@/components/Icon";
 
 export default function LoginPage() {
   const { t } = useI18n();
@@ -61,41 +62,53 @@ export default function LoginPage() {
     }
   };
 
+  const inputCls =
+    "focus-ring mt-1.5 w-full rounded-xl border border-line bg-panel-2 px-3 py-2.5 text-sm text-fg outline-none placeholder:text-faint transition focus:border-accent/50";
+
   return (
-    <main className="flex min-h-dvh items-center justify-center bg-base px-4 text-fg">
-      <div className="w-full max-w-sm rounded-2xl border border-line bg-panel p-6 shadow-lg">
-        <div className="flex items-baseline justify-between">
-          <h1 className="text-lg font-semibold">{t.loginTitle}</h1>
-          <span className="text-xs text-faint">{t.loginSub}</span>
+    <main className="relative flex min-h-dvh items-center justify-center overflow-hidden bg-base px-4 text-fg">
+      {/* 背景装饰光晕 */}
+      <div className="pointer-events-none absolute -top-32 left-1/2 h-72 w-72 -translate-x-1/2 rounded-full bg-accent/20 blur-3xl" />
+      <div className="pointer-events-none absolute -bottom-24 right-1/4 h-64 w-64 rounded-full bg-accent-2/15 blur-3xl" />
+
+      <div className="relative w-full max-w-sm rounded-2xl border border-line bg-panel p-7 shadow-pop">
+        <div className="flex flex-col items-center text-center">
+          <span className="brand-grad mb-3 flex h-12 w-12 items-center justify-center rounded-2xl text-white shadow-card">
+            <Icon name="sparkles" size={24} />
+          </span>
+          <h1 className="text-lg font-semibold tracking-tight">{t.loginTitle}</h1>
+          <p className="mt-0.5 text-xs text-faint">{t.loginSub}</p>
         </div>
-        <form className="mt-5 space-y-3" onSubmit={submit}>
-          <label className="block text-xs text-dim">
+
+        <form className="mt-6 space-y-3" onSubmit={submit}>
+          <label className="block text-xs font-medium text-dim">
             {t.loginUsername}
             <input
               autoFocus
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-line bg-base px-3 py-2 text-sm text-fg outline-none focus:border-sky-800"
+              className={inputCls}
             />
           </label>
-          <label className="block text-xs text-dim">
+          <label className="block text-xs font-medium text-dim">
             {t.loginPassword}
             <input
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-line bg-base px-3 py-2 text-sm text-fg outline-none focus:border-sky-800"
+              className={inputCls}
             />
           </label>
           {error && (
-            <p className="rounded-lg border border-red-900/60 bg-red-950/40 px-3 py-2 text-xs text-red-300">
-              {t.loginFailed}：{error}
+            <p className="flex items-start gap-1.5 rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
+              <Icon name="alert" size={13} className="mt-0.5 shrink-0" />
+              <span>{t.loginFailed}：{error}</span>
             </p>
           )}
           <button
             type="submit"
             disabled={busy || !username.trim() || !password}
-            className="w-full rounded-lg bg-accent px-3 py-2 text-sm font-medium text-white hover:opacity-90 disabled:opacity-40"
+            className="brand-grad mt-1 w-full rounded-xl px-3 py-2.5 text-sm font-medium text-white shadow-card transition hover:brightness-110 disabled:opacity-40"
           >
             {t.loginSubmit}
           </button>
@@ -108,7 +121,7 @@ export default function LoginPage() {
             <button
               onClick={guest}
               disabled={busy}
-              className="w-full rounded-lg border border-line px-3 py-2 text-sm text-dim hover:border-sky-800 hover:text-sky-300 disabled:opacity-40"
+              className="w-full rounded-xl border border-line px-3 py-2.5 text-sm font-medium text-dim transition hover:border-accent/40 hover:bg-accent-soft hover:text-accent disabled:opacity-40"
             >
               {t.guestEnter}
             </button>

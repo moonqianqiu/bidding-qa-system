@@ -89,3 +89,94 @@ def test_endpoints_shape_and_cache(settings_factory, monkeypatch) -> None:
     # 空 subject 被参数校验挡下（本项目统一 400/4001，见 error_handlers）
     bad = client.get("/api/graph/neighborhood", params={"subject": ""})
     assert bad.status_code == 400
+
+
+class FakeNeoGeneral:
+    """三中心通用：按 Cypher 特征分派（top 榜 / stats / 邻居组）。"""
+
+    def execute(self, cypher: str, **params: Any) -> list[dict[str, Any]]:
+        c = " ".join(cypher.split())
+        if "$limit" in c and "AS projects" in c:  # top_entities 榜
+            return [{"label": "X", "projects": 3, "amount": 300}]
+        if "$limit" in c and "AS weight" in c:  # 邻居组
+            if "SubjectMatter" in c:
+                return [{"label": "标的一", "weight": 2, "amount": 200}]
+            if "Supplier" in c:
+                return [{"label": "供一", "weight": 2, "amount": 200}]
+            if "Purchaser" in c:
+                return [{"label": "采一", "weight": 2, "amount": 200}]
+        return [{"projects": 4, "amount": 400}]  # stats
+
+
+def test_top_entities_by_kind(monkeypatch) -> None:
+    monkeypatch.setattr(view, "build_neo", lambda: FakeNeoGeneral())
+    for kind in ("subject", "supplier", "purchaser"):
+        r = view.top_entities(kind, limit=5)
+        assert r["kind"] == kind and r["entities"][0]["label"] == "X"
+    with pytest.raises(ValueError):
+        view.top_entities("bogus")
+
+
+def test_neighborhood_general_three_centers(monkeypatch) -> None:
+    monkeypatch.setattr(view, "build_neo", lambda: FakeNeoGeneral())
+    # 供应商为中心 → 邻居含 标的物(subject) + 采购人(purchaser)
+    r = view.neighborhood_general("supplier", "供一", limit=25)
+    assert r["center"] == {"kind": "supplier", "name": "供一"}
+    types = [n["type"] for n in r["nodes"]]
+    assert types.count("supplier") == 1 and "subject" in types and "purchaser" in types
+    ids = {n["id"] for n in r["nodes"]}
+    assert all(e["source"] in ids and e["target"] in ids for e in r["edges"])
+    assert set(r["stats"]["counts"]) == {"subject", "purchaser"}
+
+    # 采购人为中心 → 邻居含 标的物(subject) + 供应商(supplier)
+    r2 = view.neighborhood_general("purchaser", "采一", limit=25)
+    t2 = [n["type"] for n in r2["nodes"]]
+    assert "subject" in t2 and "supplier" in t2
+
+
+class FakeNeoPaging:
+    """邻居组按请求的 limit 返回等量行（用于验证 skip/has_more 分批语义）。"""
+
+    def execute(self, cypher: str, **params: Any) -> list[dict[str, Any]]:
+        c = " ".join(cypher.split())
+        if "$limit" in c:
+            n = int(params.get("limit", 0))
+            skip = int(params.get("skip", 0))
+            return [{"label": f"L{skip}_{i}", "weight": 1, "amount": 1} for i in range(n)]
+        return [{"projects": 9, "amount": 900}]
+
+
+def test_neighborhood_general_paging(monkeypatch) -> None:
+    monkeypatch.setattr(view, "build_neo", lambda: FakeNeoPaging())
+    r = view.neighborhood_general("subject", "x", limit=5, skip=10)
+    # 每组请求 limit+1 行 → 判断有下一页，切回 limit=5
+    assert r["stats"]["counts"] == {"supplier": 5, "purchaser": 5}
+    assert r["stats"]["has_more"] is True and r["stats"]["truncated"] is True
+    assert r["stats"]["skip"] == 10 and r["stats"]["limit"] == 5
+    assert len(r["nodes"]) == 11  # 中心 1 + 两组各 5
+
+
+def test_general_degrades_without_neo(monkeypatch) -> None:
+    monkeypatch.setattr(view, "build_neo", lambda: None)
+    assert view.top_entities("subject") == {"status": "不可用"}
+    assert view.neighborhood_general("purchaser", "x") == {"status": "不可用"}
+
+
+def test_general_endpoints_shape_and_validation(settings_factory, monkeypatch) -> None:
+    monkeypatch.setattr(view, "top_entities",
+                        lambda kind, limit=20: {"kind": kind, "entities": []})
+    monkeypatch.setattr(view, "neighborhood_general",
+                        lambda kind, name, *, limit=25, skip=0: {
+                            "center": {"kind": kind, "name": name},
+                            "nodes": [], "edges": [], "stats": {}})
+    client = TestClient(create_app(settings_factory()))
+
+    assert client.get("/api/graph/entities", params={"kind": "supplier"}).json()["kind"] == "supplier"
+    # 非法 kind 被 pattern 校验挡下（400/4001）
+    assert client.get("/api/graph/entities", params={"kind": "bogus"}).status_code == 400
+
+    r = client.get("/api/graph/neighborhood_general",
+                   params={"kind": "purchaser", "name": "x"})
+    assert r.status_code == 200 and r.json()["center"]["name"] == "x"
+    assert client.get("/api/graph/neighborhood_general",
+                      params={"kind": "purchaser", "name": ""}).status_code == 400

@@ -219,6 +219,30 @@ def test_degraded_direct_answer_path(client, monkeypatch) -> None:
     assert done["sources"][0]["id"] == "chunk-9"
 
 
+def test_model_http_5xx_surfaces_error_not_degrade(client, monkeypatch) -> None:
+    """所选模型端点返回 HTTP 5xx（如不支持 tool-calling 的部署）→ 直接 5031 报错，
+    不要用同一坏档降级、更不要产出“知识库未包含”误导（2026-11-30）。"""
+
+    class Http500Chat(FakeChat):
+        # 流式工具轮才是主路径真实调用点；这里模拟端点 500（如不支持 tool-calling）
+        def chat_stream_round(self, messages, tools, temperature=0.3):
+            raise DataSourceError("chat", "HTTP 500: While executing CallExpression")
+
+        def chat(self, messages, temperature=0.3):
+            raise AssertionError("不应进入降级直答")
+
+        def chat_stream(self, messages, temperature=0.3):
+            raise AssertionError("不应进入降级直答")
+            yield ""  # pragma: no cover - 保持生成器签名
+
+    patch_service(monkeypatch, chat=Http500Chat(plain_script=["x"]))
+    events = stream_events(client, {"message": "空调采购的主要供应商有哪些？", "provider": "cheap"})
+    assert events[-1]["type"] == "error" and events[-1]["error_code"] == 5031
+    stages = [e.get("stage") for e in events if e["type"] == "status"]
+    assert "降级直答" not in stages  # 不进入降级
+    assert "cheap" in events[-1]["message"]  # 错误信息点明所选出问题的档
+
+
 def test_error_event_when_all_fails(client, monkeypatch) -> None:
     class DeadChat(FakeChat):
         def chat_tools(self, messages, tools, temperature=0.3):
