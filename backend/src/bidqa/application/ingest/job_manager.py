@@ -242,6 +242,70 @@ def _execute_job(job: dict[str, Any],
         _write_artifacts(job, warnings=result.get("warnings"))
         return result
 
+    if job["kind"] == "pdf":
+        from bidqa.config import get_settings
+        from bidqa.database.qdrant import Chunk
+        from bidqa.ingest.enhance_split import (enhance_blocks, estimate_cost,
+                                                split_markdown, to_ingest_blocks)
+        from bidqa.ingest.pdf_parse import parse_pdf, parse_txt
+
+        progress(0, 0, "parse")
+        if str(upload).lower().endswith(".txt"):
+            doc = parse_txt(upload)              # .txt 直入（零外部调用）
+        else:
+            doc = parse_pdf(upload, api_key=(get_settings().MINERU_API_KEY or None))
+        progress(0, 0, "split")
+        blocks = split_markdown(doc["markdown"])
+        summarize = bool(params.get("summarize"))   # F3 上下文摘要（LLM，付费）
+        estimate: dict[str, Any] | None = None
+        if summarize:  # 预估：dry-run 也返回；真跑必须 accept_estimate=true
+            tin, tout, total = estimate_cost(len(blocks))
+            estimate = {"blocks": len(blocks), "tokens_in": tin,
+                        "tokens_out": tout, "tokens_total": total}
+        title = str(params.get("title") or Path(str(upload)).stem)
+        if job["dry_run"]:
+            return {"dry_run": True, "chunks": len(blocks), "engine": doc.get("engine"),
+                    "degraded": doc.get("degraded", ""), "summarize": summarize,
+                    "estimate": estimate, "sample": [b.text[:60] for b in blocks[:5]]}
+        if summarize:
+            if not bool(params.get("accept_estimate")):
+                raise RuntimeError(
+                    "LLM 摘要需先 dry-run 预估 token，并在确认后带 accept_estimate=true 再运行")
+            channel = str(params.get("llm_channel") or "batch")
+            if channel == "chat":
+                from bidqa.clients.chat_factory import build_chat_for
+                chat = build_chat_for(None)
+            else:
+                from bidqa.clients.chat_factory import build_subject_batch_chat
+                chat = build_subject_batch_chat()
+            if chat is None:
+                raise RuntimeError(
+                    "数据加工模型未配置（SUBJECT_BATCH_* 或主模型），无法生成上下文摘要")
+            progress(0, len(blocks), "summarize")
+            blocks = enhance_blocks(blocks, chat,
+                                    on_progress=lambda d, t: progress(d, t, "summarize"))
+            if estimate is not None:
+                estimate = {**estimate, "chat_model": str(getattr(chat, "model", ""))}
+        chunks = [Chunk(**p) for p in to_ingest_blocks(
+            blocks, source_type=str(params.get("source_type") or "法规"),
+            title=title, batch_id=batch_id, url=str(params.get("url") or ""))]
+        from bidqa.database.factory import build_repo
+        from bidqa.ingest.embed_store import ingest_chunks
+        from bidqa.rag.factory import build_embedding
+
+        repo = build_repo()
+        repo.ensure_collection()
+        progress(0, len(chunks), "embed")
+        report = ingest_chunks(repo, chunks, build_embedding(),
+                               on_progress=lambda d, t: progress(d, t, "embed"))
+        _write_artifacts(job, rejected=report.rejected)
+        return {"dry_run": False, "total": report.total, "rejected": report.rejected,
+                "upserted": report.upserted, "embedded": report.embedded,
+                "sparse_written": report.sparse_written,
+                "collection_count": repo.count(), "chunks": len(chunks),
+                "engine": doc.get("engine"), "degraded": doc.get("degraded", ""),
+                "summarize": summarize, "estimate": estimate}
+
     if job["kind"] == "knowledge":
         from bidqa.ingest.faq_excel import load_faq_chunks
         progress(0, 0, "parse")
@@ -263,6 +327,30 @@ def _execute_job(job: dict[str, Any],
                 "upserted": report.upserted, "embedded": report.embedded,
                 "sparse_written": report.sparse_written,
                 "collection_count": repo.count()}
+
+    if job["kind"] == "graph":
+        if bool(params.get("normalize")):
+            raise RuntimeError("实体归一（F5）在 P2d 提供；当前仅支持确定性建图")
+        clear = bool(params.get("clear"))
+        if clear and not bool(params.get("confirm_destructive")):
+            raise RuntimeError("清空重建是破坏性操作，需确认（confirm_destructive=true）")
+        from bidqa.database.factory import build_neo, build_pg
+        from bidqa.ingest.graph_build import build_graph
+
+        pg, neo = build_pg(), build_neo()
+        if pg is None or neo is None:
+            raise RuntimeError("PostgreSQL/Neo4j 未配置或不可用")
+        progress(0, 0, "read")
+        phase = "read" if job["dry_run"] else "write"
+        result = build_graph(
+            pg, neo, chat=None,
+            batch=str(params.get("batch_id") or f"web-{job['id']}"),
+            dry_run=job["dry_run"], clear=clear, normalize=False,
+            scope_batch=(str(params.get("scope_batch") or "") or None),
+            on_progress=lambda d, t: progress(d, t, phase))
+        result.pop("mapping", None)   # 映射明细不进 job JSON（P2d 走 artifacts）
+        result.pop("review", None)
+        return result
 
     raise RuntimeError(f"不支持的入库类型: {job['kind']}")
 

@@ -131,3 +131,72 @@ def test_api_admin_gate(settings_factory) -> None:
     r = client.get("/api/system/ingest/jobs")
     assert r.status_code in (401, 403)
     assert r.json()["error_code"] in (4011, 4031)
+
+
+def test_api_pdf_ext_validation(settings_factory, monkeypatch) -> None:
+    monkeypatch.setattr(jm, "_execute_job", _fake_exec)
+    client = make_client(settings_factory, INGEST_WEB_ENABLED="true")
+    ok = client.post("/api/system/ingest/jobs", json={
+        "kind": "pdf", "filename": "法规.pdf", "content_base64": _b64(b"%PDF-1.4 fake"),
+        "dry_run": True})
+    assert ok.status_code == 200
+    bad = client.post("/api/system/ingest/jobs", json={
+        "kind": "pdf", "filename": "a.xlsx", "content_base64": _b64(b"x"), "dry_run": True})
+    assert bad.status_code == 400
+
+
+def test_api_graph_needs_no_file(settings_factory, monkeypatch) -> None:
+    monkeypatch.setattr(jm, "_execute_job", _fake_exec)
+    client = make_client(settings_factory, INGEST_WEB_ENABLED="true")
+    r = client.post("/api/system/ingest/jobs", json={"kind": "graph", "dry_run": True})
+    assert r.status_code == 200 and r.json()["id"]
+    # P2c 不支持归一：显式拒绝
+    bad = client.post("/api/system/ingest/jobs",
+                      json={"kind": "graph", "dry_run": True, "normalize": True})
+    assert bad.status_code == 400
+
+
+def test_graph_clear_gate_and_normalize_reject() -> None:
+    """清空重建必须确认；归一留 P2d —— 都在连库/写库前失败（不碰真实 Neo4j）。"""
+    mgr = jm.get_manager()
+    j1 = mgr.submit("graph", "graph", b"", dry_run=True,
+                    params={"clear": True, "confirm_destructive": False})
+    d1 = _wait(lambda: mgr.get(j1["id"]),
+               lambda j: j and j["status"] in (jm.SUCCEEDED, jm.FAILED))
+    assert d1["status"] == jm.FAILED and "confirm_destructive" in d1["error"]
+
+    j2 = mgr.submit("graph", "graph", b"", dry_run=True, params={"normalize": True})
+    d2 = _wait(lambda: mgr.get(j2["id"]),
+               lambda j: j and j["status"] in (jm.SUCCEEDED, jm.FAILED))
+    assert d2["status"] == jm.FAILED and "P2d" in d2["error"]
+
+
+def test_pdf_summarize_estimate_and_gate() -> None:
+    """P2b：dry-run 返回 token 预估；真跑未带 accept_estimate=true → 失败且不调模型/不写库。"""
+    mgr = jm.get_manager()
+    text = "第一条 本规定适用于空调采购。\n第二条 采购人应当公开发布公告。\n".encode("utf-8")
+    job = mgr.submit("pdf", "法规.txt", text, dry_run=True, params={"summarize": True})
+    done = _wait(lambda: mgr.get(job["id"]), lambda j: j and j["status"] in (jm.SUCCEEDED, jm.FAILED))
+    assert done["status"] == jm.SUCCEEDED
+    est = done["result"]["estimate"]
+    assert est and est["blocks"] >= 1 and est["tokens_total"] > 0
+
+    blocked = mgr.submit("pdf", "法规.txt", text, dry_run=False,
+                         params={"summarize": True, "accept_estimate": False})
+    failed = _wait(lambda: mgr.get(blocked["id"]),
+                   lambda j: j and j["status"] in (jm.SUCCEEDED, jm.FAILED))
+    assert failed["status"] == jm.FAILED
+    assert "accept_estimate" in failed["error"]
+
+
+def test_pdf_txt_dry_run_real_pipeline() -> None:
+    """P2a 真跑：.txt → parse_txt → split → dry-run（不写嵌入/不写库）。"""
+    mgr = jm.get_manager()
+    text = "第一条 本规定适用于空调采购。\n第二条 采购人应当公开发布公告。\n".encode("utf-8")
+    job = mgr.submit("pdf", "法规.txt", text, dry_run=True,
+                     params={"title": "测试法规", "source_type": "法规"})
+    done = _wait(lambda: mgr.get(job["id"]), lambda j: j and j["status"] in (jm.SUCCEEDED, jm.FAILED))
+    assert done["status"] == jm.SUCCEEDED, done.get("error")
+    assert done["result"]["dry_run"] is True
+    assert done["result"]["engine"] == "txt"
+    assert done["result"]["chunks"] >= 1

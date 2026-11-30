@@ -464,7 +464,7 @@ export const updateEnvSettings = (updates: Record<string, string>) =>
   );
 
 // ── 数据入库（Web，admin-only；P1：db / knowledge）──
-export type IngestKind = "db" | "knowledge";
+export type IngestKind = "db" | "knowledge" | "pdf" | "graph";
 export type IngestJob = {
   id: string;
   kind: IngestKind;
@@ -483,11 +483,21 @@ export type IngestJob = {
 
 export type IngestCreatePayload = {
   kind: IngestKind;
-  filename: string;
-  content_base64: string;
+  filename?: string;        // graph 不需要
+  content_base64?: string;  // graph 不需要
   dry_run: boolean;
   sheet?: string;
   batch_id?: string;
+  source_type?: string;
+  title?: string;
+  url?: string;
+  summarize?: boolean;
+  accept_estimate?: boolean;
+  llm_channel?: "batch" | "chat";
+  scope_batch?: string;
+  clear?: boolean;
+  confirm_destructive?: boolean;
+  normalize?: boolean;
 };
 
 export const createIngestJob = (payload: IngestCreatePayload) =>

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -89,9 +90,14 @@ def split_markdown(markdown: str) -> list[Block]:
 
 
 def enhance_blocks(blocks: list[Block], chat: ChatClient | None,
-                   batch_size: int = 16) -> list[Block]:
-    """批量生成块前缀摘要（廉价模型；失败逐批降级为空摘要）。"""
+                   batch_size: int = 16,
+                   on_progress: Callable[[int, int], None] | None = None) -> list[Block]:
+    """批量生成块前缀摘要（廉价模型；失败逐批降级为空摘要）。
+
+    on_progress(done,total)：Web 入库进度（每批回调）；CLI 不传=零影响。"""
     if chat is None or not blocks:
+        if on_progress is not None:
+            on_progress(len(blocks), len(blocks))
         return blocks
     for start in range(0, len(blocks), batch_size):
         batch = blocks[start:start + batch_size]
@@ -111,6 +117,8 @@ def enhance_blocks(blocks: list[Block], chat: ChatClient | None,
         except Exception:
             for b in batch:  # 诚实降级：摘要留空
                 b.ctx_summary = ""
+        if on_progress is not None:
+            on_progress(min(start + batch_size, len(blocks)), len(blocks))
     return blocks
 
 

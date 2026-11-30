@@ -9,7 +9,7 @@ import PageHeader from "@/components/PageHeader";
 import Icon from "@/components/Icon";
 import {
   ApiError, cancelIngestJob, createIngestJob, downloadIngestArtifact,
-  getIngestJob, getIngestJobs, type IngestJob, type IngestKind,
+  getIngestJob, getIngestJobs, type IngestCreatePayload, type IngestJob, type IngestKind,
 } from "@/lib/api";
 import { useI18n, type Dict } from "@/lib/i18n";
 
@@ -42,7 +42,10 @@ function statusText(s: string, t: Dict): string {
 function phaseText(p: string, t: Dict): string {
   switch (p) {
     case "start": return t.ingestPhaseStart;
+    case "read": return t.ingestPhaseRead;
     case "parse": return t.ingestPhaseParse;
+    case "split": return t.ingestPhaseSplit;
+    case "summarize": return t.ingestPhaseSummarize;
     case "write": return t.ingestPhaseWrite;
     case "embed": return t.ingestPhaseEmbed;
     case "done": return t.ingestPhaseDone;
@@ -57,8 +60,13 @@ function statusTone(s: string): string {
   return "text-accent";
 }
 
-function JobSummary({ job, t }: { job: IngestJob; t: Dict }) {
+function JobSummary({ job, t, onConfirmEstimate }: {
+  job: IngestJob;
+  t: Dict;
+  onConfirmEstimate?: () => void;
+}) {
   const r = (job.result || {}) as Record<string, unknown>;
+  const est = (r.estimate || null) as { tokens_total?: number; blocks?: number } | null;
   const chips: string[] = [];
   if (typeof r.rows === "number") chips.push(`${t.ingestRows}: ${r.rows}`);
   if (typeof r.chunks === "number") chips.push(`${t.ingestChunks}: ${r.chunks}`);
@@ -66,6 +74,13 @@ function JobSummary({ job, t }: { job: IngestJob; t: Dict }) {
   if (typeof r.upserted === "number") chips.push(`${t.ingestUpserted}: ${r.upserted}`);
   if (Array.isArray(r.rejected) && r.rejected.length) chips.push(`${t.ingestRejected}: ${r.rejected.length}`);
   if (Array.isArray(r.warnings) && r.warnings.length) chips.push(`⚠ ${r.warnings.length}`);
+  if (typeof r.mapping_items === "number") chips.push(`${t.ingestMapped}: ${r.mapping_items}`);
+  if (typeof r.review_items === "number" && r.review_items > 0) {
+    chips.push(`${t.ingestReview}: ${r.review_items}`);
+  }
+  if (est && typeof est.tokens_total === "number") {
+    chips.push(`${t.ingestEstimate}: ${est.tokens_total} ${t.ingestTokens}`);
+  }
   const pct = job.progress.total > 0
     ? Math.min(100, Math.round((job.progress.done / job.progress.total) * 100))
     : null;
@@ -126,6 +141,16 @@ function JobSummary({ job, t }: { job: IngestJob; t: Dict }) {
           ))}
         </div>
       )}
+
+      {job.dry_run && est && typeof est.tokens_total === "number" && onConfirmEstimate && (
+        <button
+          onClick={onConfirmEstimate}
+          className="brand-grad mt-3 flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium text-white shadow-card transition hover:brightness-110"
+        >
+          <Icon name="check" size={13} />
+          {t.ingestConfirmStart}（{est.tokens_total} {t.ingestTokens}）
+        </button>
+      )}
     </div>
   );
 }
@@ -136,6 +161,12 @@ export default function IngestPage() {
   const [file, setFile] = useState<File | null>(null);
   const [sheet, setSheet] = useState("");
   const [batchId, setBatchId] = useState("");
+  const [title, setTitle] = useState("");
+  const [sourceType, setSourceType] = useState("");
+  const [url, setUrl] = useState("");
+  const [summarize, setSummarize] = useState(false);
+  const [scopeBatch, setScopeBatch] = useState("");
+  const [clear, setClear] = useState(false);
   const [dryRun, setDryRun] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -170,15 +201,35 @@ export default function IngestPage() {
     return () => window.clearInterval(id);
   }, [job, loadJobs]);
 
-  const start = async () => {
-    if (!file || busy) return;
+  const start = async (opts?: { dry?: boolean; accept?: boolean }) => {
+    if ((kind !== "graph" && !file) || busy) return;
+    const dry = opts?.dry ?? dryRun;
+    const accept = opts?.accept ?? false;
+    // LLM 摘要必须"先预估、确认后"才真跑（成本闸门）
+    if (summarize && !dry && !accept) {
+      setError(t.ingestNeedEstimate);
+      return;
+    }
+    if (kind === "graph" && clear && !window.confirm(t.ingestClearConfirm)) return;
     setBusy(true); setError("");
     try {
-      const content_base64 = await readBase64(file);
-      const res = await createIngestJob({
-        kind, filename: file.name, content_base64, dry_run: dryRun,
+      const payload: IngestCreatePayload = {
+        kind, dry_run: dry,
         sheet: sheet.trim() || undefined, batch_id: batchId.trim() || undefined,
-      });
+        source_type: sourceType.trim() || undefined,
+        title: title.trim() || undefined,
+        url: url.trim() || undefined,
+        summarize, accept_estimate: accept,
+        scope_batch: kind === "graph" ? (scopeBatch.trim() || undefined) : undefined,
+        clear: kind === "graph" ? clear : undefined,
+        confirm_destructive: kind === "graph" ? clear : undefined,
+        normalize: false,
+      };
+      if (kind !== "graph" && file) {
+        payload.filename = file.name;
+        payload.content_base64 = await readBase64(file);
+      }
+      const res = await createIngestJob(payload);
       setJob(await getIngestJob(res.id));
       void loadJobs();
     } catch (e) {
@@ -209,22 +260,26 @@ export default function IngestPage() {
                   {t.ingestKind}
                   <select
                     value={kind}
-                    onChange={(e) => setKind(e.target.value as IngestKind)}
+                    onChange={(e) => { setKind(e.target.value as IngestKind); setFile(null); }}
                     className="rounded-lg border border-line bg-panel-2 px-2.5 py-1.5 text-xs text-fg outline-none focus:border-accent/50"
                   >
                     <option value="db">{t.ingestDb}</option>
                     <option value="knowledge">{t.ingestKnowledge}</option>
+                    <option value="pdf">{t.ingestPdf}</option>
+                    <option value="graph">{t.ingestGraph}</option>
                   </select>
                 </label>
-                <label className="flex flex-col gap-1 text-xs text-dim">
-                  {t.ingestFile}
-                  <input
-                    type="file"
-                    accept=".xlsx,.xls"
-                    onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-                    className="rounded-lg border border-line bg-panel-2 px-2.5 py-1.5 text-xs text-fg file:mr-2 file:rounded-md file:border-0 file:bg-accent-soft file:px-2 file:py-1 file:text-accent"
-                  />
-                </label>
+                {kind !== "graph" && (
+                  <label className="flex flex-col gap-1 text-xs text-dim">
+                    {kind === "pdf" ? t.ingestPdfFile : t.ingestFile}
+                    <input
+                      type="file"
+                      accept={kind === "pdf" ? ".pdf,.txt" : ".xlsx,.xls"}
+                      onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+                      className="rounded-lg border border-line bg-panel-2 px-2.5 py-1.5 text-xs text-fg file:mr-2 file:rounded-md file:border-0 file:bg-accent-soft file:px-2 file:py-1 file:text-accent"
+                    />
+                  </label>
+                )}
                 {kind === "db" && (
                   <label className="flex flex-col gap-1 text-xs text-dim">
                     {t.ingestSheet}
@@ -245,16 +300,72 @@ export default function IngestPage() {
                     className="rounded-lg border border-line bg-panel-2 px-2.5 py-1.5 text-xs text-fg outline-none focus:border-accent/50"
                   />
                 </label>
+                {kind === "pdf" && (
+                  <>
+                    <label className="flex flex-col gap-1 text-xs text-dim">
+                      {t.ingestTitleField}
+                      <input
+                        value={title}
+                        onChange={(e) => setTitle(e.target.value)}
+                        className="rounded-lg border border-line bg-panel-2 px-2.5 py-1.5 text-xs text-fg outline-none focus:border-accent/50"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1 text-xs text-dim">
+                      {t.ingestSourceType}
+                      <input
+                        value={sourceType}
+                        onChange={(e) => setSourceType(e.target.value)}
+                        placeholder="法规"
+                        className="rounded-lg border border-line bg-panel-2 px-2.5 py-1.5 text-xs text-fg outline-none focus:border-accent/50"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1 text-xs text-dim">
+                      {t.ingestUrl}
+                      <input
+                        value={url}
+                        onChange={(e) => setUrl(e.target.value)}
+                        placeholder="https://"
+                        className="rounded-lg border border-line bg-panel-2 px-2.5 py-1.5 text-xs text-fg outline-none focus:border-accent/50"
+                      />
+                    </label>
+                  </>
+                )}
+                {kind === "graph" && (
+                  <>
+                    <label className="flex flex-col gap-1 text-xs text-dim">
+                      {t.ingestScopeBatch}
+                      <input
+                        value={scopeBatch}
+                        onChange={(e) => setScopeBatch(e.target.value)}
+                        className="rounded-lg border border-line bg-panel-2 px-2.5 py-1.5 text-xs text-fg outline-none focus:border-accent/50"
+                      />
+                    </label>
+                    <label className="flex items-center gap-1.5 text-xs text-danger">
+                      <input type="checkbox" checked={clear} onChange={(e) => setClear(e.target.checked)} />
+                      {t.ingestClear}
+                    </label>
+                  </>
+                )}
               </div>
+
+              {kind === "graph" && (
+                <p className="mt-2 text-[11px] text-faint">{t.ingestGraphHint}</p>
+              )}
 
               <div className="mt-3 flex flex-wrap items-center gap-3">
                 <label className="flex items-center gap-1.5 text-xs text-dim">
                   <input type="checkbox" checked={dryRun} onChange={(e) => setDryRun(e.target.checked)} />
                   {t.ingestDryRun}
                 </label>
+                {kind === "pdf" && (
+                  <label className="flex items-center gap-1.5 text-xs text-dim">
+                    <input type="checkbox" checked={summarize} onChange={(e) => setSummarize(e.target.checked)} />
+                    {t.ingestSummarize}
+                  </label>
+                )}
                 <button
                   onClick={() => void start()}
-                  disabled={!file || busy}
+                  disabled={(!file && kind !== "graph") || busy}
                   className="brand-grad flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-medium text-white shadow-card transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <Icon name="database" size={13} />
@@ -265,7 +376,13 @@ export default function IngestPage() {
             </section>
 
             {/* 当前任务 */}
-            {job && <JobSummary job={job} t={t} />}
+            {job && (
+              <JobSummary
+                job={job}
+                t={t}
+                onConfirmEstimate={() => void start({ dry: false, accept: true })}
+              />
+            )}
 
             {/* 历史 */}
             <section className="rounded-2xl border border-line bg-panel p-4 shadow-card">

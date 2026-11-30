@@ -12,7 +12,7 @@ from __future__ import annotations
 import csv
 import json
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -367,7 +367,8 @@ def build_graph(pg: PgConn, neo: NeoClient, chat: ChatClient | None = None,
                 clear: bool = False, *, normalize: bool = False,
                 mapping_file: str | Path | None = None,
                 batch_size: int = NORMALIZE_BATCH_NAMES,
-                scope_batch: str | None = None) -> dict[str, Any]:
+                scope_batch: str | None = None,
+                on_progress: Callable[[int, int], None] | None = None) -> dict[str, Any]:
     """业务库行 → 图谱。
 
     映射来源优先级：mapping_file（零模型调用）> normalize+chat（付费分批归一）
@@ -387,6 +388,8 @@ def build_graph(pg: PgConn, neo: NeoClient, chat: ChatClient | None = None,
             "需要按批次建图请传 --scope-batch")
         rows = pg.connection().execute(sql).fetchall()
     entities = extract_entities(rows)
+    if on_progress is not None:  # Web 入库进度：读库+抽取完成（CLI 不传=零影响）
+        on_progress(0, len(rows))
 
     review: list[dict[str, Any]] = []
     stats: dict[str, Any] = {"calls": 0, "groups": 0, "oversized_groups": 0,
@@ -426,6 +429,8 @@ def build_graph(pg: PgConn, neo: NeoClient, chat: ChatClient | None = None,
         for field in ENTITY_FIELDS:
             for alias, canonical in list(mapping.get(field, {}).items())[:20]:
                 print(f"  合并样例 {field}: {alias} -> {canonical}")
+        if on_progress is not None:
+            on_progress(len(rows), len(rows))
         return {"rows": len(rows), "dry_run": True, "mapping": mapping,
                 "batch_scope": scope_batch,
                 "mapping_items": merged_items, "review": review,
@@ -440,8 +445,11 @@ def build_graph(pg: PgConn, neo: NeoClient, chat: ChatClient | None = None,
     neo.ensure_constraints()  # 约束先行（重跑必重复的已知坑，docs/01 §4.2）
     if clear:
         neo.clear_all()
-    for row in rows:
+    total = len(rows)
+    for i, row in enumerate(rows, 1):
         neo.upsert_project(row)
+        if on_progress is not None and (i % 50 == 0 or i == total):
+            on_progress(i, total)
     return {"rows": len(rows), "mapping": mapping,
             "batch_scope": scope_batch,
             "mapping_items": merged_items, "review": review,

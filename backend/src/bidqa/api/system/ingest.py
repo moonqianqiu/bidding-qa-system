@@ -22,16 +22,33 @@ from bidqa.errors import (EC_CONFLICT, EC_NOT_FOUND, EC_PAYLOAD_TOO_LARGE,
                           EC_VALIDATION, error_body)
 
 router = APIRouter()
-ALLOWED_EXT = (".xlsx", ".xls")
+ALLOWED_BY_KIND: dict[str, tuple[str, ...]] = {
+    "db": (".xlsx", ".xls"),
+    "knowledge": (".xlsx", ".xls"),
+    "pdf": (".pdf", ".txt"),
+}
 
 
 class IngestJobRequest(BaseModel):
-    kind: Literal["db", "knowledge"]
-    filename: str = Field(min_length=1, max_length=200)
-    content_base64: str = Field(min_length=1)
+    kind: Literal["db", "knowledge", "pdf", "graph"]
+    filename: str | None = Field(default=None, max_length=200)   # graph 不需要文件
+    content_base64: str | None = Field(default=None)             # graph 不需要文件
     dry_run: bool = True
     sheet: str | None = Field(default=None, max_length=100)
     batch_id: str | None = Field(default=None, max_length=100)
+    # PDF/法规：标题、来源类型、来源 URL（可选）
+    source_type: str | None = Field(default=None, max_length=50)
+    title: str | None = Field(default=None, max_length=200)
+    url: str | None = Field(default=None, max_length=1000)
+    # F3 上下文摘要（LLM）：先 dry-run 预估 token，确认后带 accept_estimate=true
+    summarize: bool = False
+    accept_estimate: bool = False
+    llm_channel: Literal["batch", "chat"] = "batch"
+    # 图谱：范围批次 / 清空重建（破坏性需确认）/ 归一（P2d 才支持）
+    scope_batch: str | None = Field(default=None, max_length=100)
+    clear: bool = False
+    confirm_destructive: bool = False
+    normalize: bool = False
 
 
 def _disabled() -> JSONResponse:
@@ -71,28 +88,49 @@ def create_ingest_job(payload: IngestJobRequest,
                       settings: Settings = Depends(get_settings)) -> Any:
     if not settings.INGEST_WEB_ENABLED:
         return _disabled()
-    name = payload.filename.strip()
-    if not name.lower().endswith(ALLOWED_EXT):
-        return JSONResponse(status_code=400,
-                            content=error_body(EC_VALIDATION, "仅支持 .xlsx/.xls",
-                                               detail={"filename": name}))
+    params = {"sheet": payload.sheet, "batch_id": payload.batch_id,
+              "source_type": payload.source_type, "title": payload.title,
+              "url": payload.url, "summarize": payload.summarize,
+              "accept_estimate": payload.accept_estimate,
+              "llm_channel": payload.llm_channel,
+              "scope_batch": payload.scope_batch, "clear": payload.clear,
+              "confirm_destructive": payload.confirm_destructive,
+              "normalize": payload.normalize}
+
+    if payload.kind == "graph":  # 图谱：无需上传文件（读 PG 业务库）
+        if payload.normalize:
+            return JSONResponse(status_code=400,
+                                content=error_body(EC_VALIDATION,
+                                                   "实体归一（F5）将在 P2d 提供"))
+        name = (payload.filename or "graph").strip() or "graph"
+        content = b""
+    else:
+        if not payload.filename or not payload.content_base64:
+            return JSONResponse(status_code=400,
+                                content=error_body(EC_VALIDATION, "缺少上传文件"))
+        name = payload.filename.strip()
+        allowed = ALLOWED_BY_KIND.get(payload.kind, ())
+        if not name.lower().endswith(allowed):
+            return JSONResponse(status_code=400,
+                                content=error_body(EC_VALIDATION, "文件后缀不支持",
+                                                   detail={"filename": name,
+                                                           "allowed": list(allowed)}))
+        try:
+            content = base64.b64decode(payload.content_base64, validate=True)
+        except (binascii.Error, ValueError):
+            return JSONResponse(status_code=400,
+                                content=error_body(EC_VALIDATION, "content_base64 非法"))
+        max_bytes = max(1, int(settings.INGEST_MAX_UPLOAD_MB)) * 1024 * 1024
+        if len(content) > max_bytes:
+            return JSONResponse(status_code=413,
+                                content=error_body(EC_PAYLOAD_TOO_LARGE, "文件体积超限",
+                                                   detail={"max_bytes": max_bytes}))
+        if not content:
+            return JSONResponse(status_code=400,
+                                content=error_body(EC_VALIDATION, "空文件"))
     try:
-        content = base64.b64decode(payload.content_base64, validate=True)
-    except (binascii.Error, ValueError):
-        return JSONResponse(status_code=400,
-                            content=error_body(EC_VALIDATION, "content_base64 非法"))
-    max_bytes = max(1, int(settings.INGEST_MAX_UPLOAD_MB)) * 1024 * 1024
-    if len(content) > max_bytes:
-        return JSONResponse(status_code=413,
-                            content=error_body(EC_PAYLOAD_TOO_LARGE, "文件体积超限",
-                                               detail={"max_bytes": max_bytes}))
-    if not content:
-        return JSONResponse(status_code=400,
-                            content=error_body(EC_VALIDATION, "空文件"))
-    try:
-        job = jm.get_manager().submit(
-            payload.kind, name, content, dry_run=payload.dry_run,
-            params={"sheet": payload.sheet, "batch_id": payload.batch_id})
+        job = jm.get_manager().submit(payload.kind, name, content,
+                                      dry_run=payload.dry_run, params=params)
     except jm.JobQueueFull:
         return JSONResponse(status_code=409,
                             content=error_body(EC_CONFLICT, "入库队列已满，请稍后再试"))
