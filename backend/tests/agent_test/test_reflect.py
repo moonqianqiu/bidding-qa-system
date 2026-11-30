@@ -16,6 +16,7 @@ from bidqa.agent.loop import MAX_ROUNDS, AgentLoop
 from bidqa.agent.reflect import (
     HINT_CHAR_LIMIT,
     REFLECT_SECTION_PREFIX,
+    parse_verdict,
     reflect_on_evidence,
     summarize_observations,
 )
@@ -186,6 +187,29 @@ def test_summarize_counts_and_empty() -> None:
 
 def test_summarize_no_outcomes() -> None:
     assert summarize_observations([]) == "（无取数）"
+
+
+def test_summarize_includes_clues_but_not_body() -> None:
+    """摘要带来源标题/图表标签等线索（让自检判覆盖度），但**不带 sources[].text 正文**。"""
+    outcomes = [_outcome("search_database", {
+        "text": "机密材料正文XYZ",
+        "sources": [{"title": "安徽省空调采购中标公告"}],
+        "charts": [{"title": "空调供应商 Top", "items": [{"label": "阜阳商厦"},
+                                                          {"label": "南京五洲"}]}],
+    })]
+    s = summarize_observations(outcomes)
+    assert "安徽省空调采购中标公告" in s      # 线索=来源标题
+    assert "阜阳商厦" in s and "南京五洲" in s  # 线索=图表标签
+    assert "机密材料正文XYZ" not in s           # 正文仍绝不进入
+
+
+def test_parse_verdict_string_false_not_truthy() -> None:
+    """bool("false")==True 的坑：字符串 false/no/0 必须判 False。"""
+    assert parse_verdict('{"need_more": "false", "hint": "x"}') == (False, "x")
+    assert parse_verdict('{"need_more": "no", "hint": ""}') == (False, "")
+    assert parse_verdict('{"need_more": "0", "hint": ""}') == (False, "")
+    assert parse_verdict('{"need_more": 1, "hint": "y"}') == (True, "y")
+    assert parse_verdict('{"need_more": true, "hint": "z"}') == (True, "z")
 
 
 # ── 循环集成 ──
