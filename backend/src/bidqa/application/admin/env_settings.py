@@ -304,6 +304,7 @@ def _apply(path: Path, changes: dict[str, str]) -> None:
 
 def update_env(path: Path, updates: dict[str, Any]) -> dict[str, Any]:
     """校验 + 写入白名单键。密钥留空=不修改；返回 applied / needs_restart。"""
+    global _restart_pending
     path = path or resolve_env_path()
     parsed = _load(path)
     # 允许动态 profile 键：若本次改了 CHAT_PROFILES，按新名册扩充白名单
@@ -338,7 +339,6 @@ def update_env(path: Path, updates: dict[str, Any]) -> dict[str, Any]:
         raise EnvUpdateError(errors)
     if changes:
         _apply(path, changes)
-        global _restart_pending
         _restart_pending = True  # 标记「待重启」，GET 回传给前端做常驻提示
     return {
         "applied": sorted(changes),

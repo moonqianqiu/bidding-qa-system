@@ -35,6 +35,12 @@ def list_runs(
     kind: str | None = Query(default=None),
     settings: Settings = Depends(get_settings),
 ) -> Any:
+    # 直接函数调用（契约测试）时，FastAPI 的 Query 默认值不会被解析为 int/None——
+    # 会拿到 Query 对象（truthy），导致 kind 过滤把所有快照都排除。这里显式归一。
+    if not isinstance(limit, int):
+        limit = 20
+    if not isinstance(kind, str):
+        kind = None
     # 按**修改时间**倒序。曾经是「文件名排序取末 20」——`agent_*` 恒排在
     # `retrieval_*` 之前，快照一多就被挤出列表，页面上永远看不到 Agent 跑批
     # （2026-11-28 实测：42/42 那条不在列表里）。mtime = 最近一次评测，语义更对。

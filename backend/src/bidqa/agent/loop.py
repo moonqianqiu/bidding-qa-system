@@ -190,7 +190,7 @@ class AgentLoop:
                              f"【系统提示】{REFLECT_HINT_SECTION.format(hint=hint)}"})
         return True
 
-    def _hit_cap(self, messages: list[dict], mounted: ToolRegistry, names: set[str],
+    def _hit_cap(self, messages: list[dict], mounted: ToolRegistry, names: list[str],
                  result: LoopResult, events: EventFn, t0: float, rounds: int,
                  lang: str) -> LoopResult:
         """轮次用尽（C3）：注入收口提示 → 无工具强制生成 → 收尾。纯搬移自 `run`。"""

@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, cast
 
 from bidqa.database.connection import PgConn, pg_json
 
@@ -149,15 +149,17 @@ class ConversationStore:
         where, params = self._admin_where(q, date_from, date_to)
         sql += where + " ORDER BY c.updated_at DESC LIMIT %s OFFSET %s"
         params += [limit, offset]
-        return [dict(r) for r in self.connection().execute(sql, params).fetchall()]
+        # 动态拼接的 SQL 为 str（where 由 _admin_where 生成、参数走 params 绑定）；
+        # psycopg 的类型签名要 LiteralString/SQL，这里显式 cast 表明「已参数化、安全」。
+        return [dict(r) for r in self.connection().execute(cast(Any, sql), params).fetchall()]
 
     def count_all_conversations(self, q: str = "", date_from: str | None = None,
                                 date_to: str | None = None) -> int:
         """同口径计数（分页用）：过滤条件与列表共用 `_admin_where`。"""
         where, params = self._admin_where(q, date_from, date_to)
         row = self.connection().execute(
-            f"SELECT count(*) AS n FROM conversations c{where}", params).fetchone()
-        return int(row["n"])
+            cast(Any, f"SELECT count(*) AS n FROM conversations c{where}"), params).fetchone()
+        return int(row["n"]) if row is not None else 0
 
     def empty_conversations(self, protect_minutes: int = 10) -> dict[str, Any]:
         """空壳盘点（purge 预览）：{count, samples(标题×≤20)}；保护窗默认 10 分钟。"""
