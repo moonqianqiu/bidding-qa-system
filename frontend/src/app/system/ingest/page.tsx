@@ -4,9 +4,10 @@
 // 上传走 base64 JSON（沿用 /api/vision 风格，无 multipart 依赖）；任务化 + 轮询进度。
 // 安全：仅管理员（/api/system/ingest 前缀门禁）；默认 dry-run 不写库。
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import PageHeader from "@/components/PageHeader";
 import Icon from "@/components/Icon";
+import { getToken } from "@/lib/auth";
 import {
   ApiError, cancelIngestJob, createIngestJob, downloadIngestArtifact,
   getIngestJob, getIngestJobs, type IngestCreatePayload, type IngestJob, type IngestKind,
@@ -169,6 +170,71 @@ function JobSummary({ job, t, onConfirmEstimate, onApplyMapping }: {
   );
 }
 
+// SSE 直连后端（沿用 sse.ts 的约定：dev 代理会把流缓冲到结束）
+const API_BASE = import.meta.env.VITE_API_BASE ?? "http://127.0.0.1:8000";
+
+function JobLog({ jobId, t }: { jobId: string; t: Dict }) {
+  const [lines, setLines] = useState<string[]>([]);
+  const preRef = useRef<HTMLPreElement>(null);
+
+  useEffect(() => {
+    setLines([]);
+    const ctrl = new AbortController();
+    let buffer = "";
+    (async () => {
+      try {
+        const token = getToken();
+        const resp = await fetch(`${API_BASE}/api/system/ingest/jobs/${jobId}/events`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          signal: ctrl.signal,
+        });
+        if (!resp.ok || !resp.body) return;
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let idx: number;
+          while ((idx = buffer.indexOf("\n\n")) >= 0) {
+            const block = buffer.slice(0, idx);
+            buffer = buffer.slice(idx + 2);
+            const line = block.split("\n").find((l) => l.startsWith("data:"));
+            if (!line) continue;
+            try {
+              const ev = JSON.parse(line.slice(5).trim()) as { type: string; line?: string };
+              if (ev.type === "log" && ev.line) {
+                setLines((prev) => [...prev.slice(-199), ev.line as string]);
+              }
+            } catch {
+              /* 非 JSON 帧忽略 */
+            }
+          }
+        }
+      } catch {
+        /* abort/网络错误静默：进度轮询仍在 */
+      }
+    })();
+    return () => ctrl.abort();
+  }, [jobId]);
+
+  useEffect(() => {
+    preRef.current?.scrollTo({ top: preRef.current.scrollHeight });
+  }, [lines]);
+
+  return (
+    <details open className="rounded-2xl border border-line bg-panel p-3 shadow-card">
+      <summary className="cursor-pointer text-xs font-medium text-dim">{t.ingestLiveLog}</summary>
+      <pre
+        ref={preRef}
+        className="mt-2 max-h-56 overflow-y-auto whitespace-pre-wrap rounded-lg bg-panel-2 p-2 font-mono text-[11px] leading-5 text-dim"
+      >
+        {lines.length ? lines.join("\n") : t.ingestLiveLogEmpty}
+      </pre>
+    </details>
+  );
+}
+
 export default function IngestPage() {
   const { t } = useI18n();
   const [kind, setKind] = useState<IngestKind>("db");
@@ -265,7 +331,20 @@ export default function IngestPage() {
   return (
     <main className="scroll-slim min-h-full flex-1 overflow-y-auto bg-base px-6 py-6 text-fg">
       <div className="mx-auto max-w-5xl">
-        <PageHeader icon="database" title={t.ingestTitle} subtitle={t.ingestSub} backLabel={t.consoleBack} />
+        <PageHeader
+          icon="database"
+          title={t.ingestTitle}
+          subtitle={t.ingestSub}
+          backLabel={t.consoleBack}
+          actions={
+            <a
+              href="/system/ingest/audit"
+              className="flex items-center gap-1 rounded-xl border border-line px-3 py-1.5 text-xs font-medium text-dim transition hover:border-accent/40 hover:bg-accent-soft hover:text-accent"
+            >
+              <Icon name="console" size={13} /> {t.ingestAuditTitle}
+            </a>
+          }
+        />
 
         {forbidden && (
           <div className="flex items-center gap-2 rounded-xl border border-warn/30 bg-warn/10 px-3.5 py-3 text-sm text-warn">
@@ -414,6 +493,8 @@ export default function IngestPage() {
             </section>
 
             {/* 当前任务 */}
+            {job && <JobLog jobId={job.id} t={t} />}
+
             {job && (
               <JobSummary
                 job={job}

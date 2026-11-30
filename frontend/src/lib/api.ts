@@ -533,3 +533,56 @@ export async function downloadIngestArtifact(id: string, name: string): Promise<
   a.click();
   URL.revokeObjectURL(url);
 }
+
+// ── 任务审计报表 ──
+export type IngestAuditRow = {
+  id: string;
+  operator: string;
+  kind: string;
+  filename: string;
+  status: string;
+  dry_run: boolean;
+  created_at?: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+  elapsed_ms?: number | null;
+  summary: Record<string, unknown>;
+  artifacts: string[];
+  error: string;
+};
+
+export type IngestAuditQuery = {
+  kind?: string;
+  status?: string;
+  operator?: string;
+  limit?: number;
+};
+
+function auditQueryString(q: IngestAuditQuery, withFormat = false): string {
+  const params = new URLSearchParams({ limit: String(q.limit ?? 200) });
+  if (q.kind) params.set("kind", q.kind);
+  if (q.status) params.set("status", q.status);
+  if (q.operator) params.set("operator", q.operator);
+  if (withFormat) params.set("format", "csv");
+  return params.toString();
+}
+
+export const getIngestAudit = (q: IngestAuditQuery = {}) =>
+  jfetch<{ rows: IngestAuditRow[]; total: number }>(
+    `/api/system/ingest/audit?${auditQueryString(q)}`,
+  );
+
+export async function downloadIngestAuditCsv(q: IngestAuditQuery = {}): Promise<void> {
+  const token = getToken();
+  const resp = await fetch(`/api/system/ingest/audit?${auditQueryString(q, true)}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!resp.ok) throw new ApiError(`导出失败 HTTP ${resp.status}`, resp.status, 0);
+  const blob = await resp.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "ingest_audit.csv";
+  a.click();
+  URL.revokeObjectURL(url);
+}

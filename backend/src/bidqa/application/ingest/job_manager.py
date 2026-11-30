@@ -17,6 +17,7 @@ import os
 import queue
 import shutil
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -80,6 +81,7 @@ class IngestJobManager:
         self._jobs: dict[str, dict[str, Any]] = {}
         self._lock = threading.RLock()
         self._worker: threading.Thread | None = None
+        self._log_last: dict[str, tuple[Any, ...]] = {}
         self._recover()
 
     # ── 生命周期 ──
@@ -97,6 +99,7 @@ class IngestJobManager:
                 job["finished_at"] = _now()
                 job["error"] = "服务重启，作业中断"
                 self._persist(job)
+                self._audit("interrupted", job)
             self._jobs[job["id"]] = job
 
     def _ensure_worker(self) -> None:
@@ -116,7 +119,8 @@ class IngestJobManager:
 
     # ── 对外 ──
     def submit(self, kind: str, filename: str, content: bytes, *,
-               dry_run: bool, params: dict[str, Any] | None = None) -> dict[str, Any]:
+               dry_run: bool, params: dict[str, Any] | None = None,
+               operator: str = "") -> dict[str, Any]:
         job_id = uuid.uuid4().hex[:12]
         safe_name = Path(str(filename).replace("\\", "/")).name or "upload.xlsx"
         updir = _uploads_dir() / job_id
@@ -139,10 +143,15 @@ class IngestJobManager:
             "cancel_requested": False,
             "upload_path": str(upload_path),
             "artifacts": [],
+            "operator": operator or "",
+            "elapsed_ms": None,
         }
         with self._lock:
+            self.log_path(job_id).write_text("", encoding="utf-8")
             self._jobs[job_id] = job
             self._persist(job)
+            self._audit("created", job)
+            self._log(job_id, f"job created kind={kind} dry_run={bool(dry_run)} file={safe_name}")
         try:
             self._q.put_nowait(job_id)
         except queue.Full:
@@ -169,7 +178,20 @@ class IngestJobManager:
                 return False
             job["cancel_requested"] = True
             self._persist(job)
+            self._audit("cancel_requested", job)
+            self._log(job_id, "cancel requested")
             return True
+
+    def log_path(self, job_id: str) -> Path:
+        return _jobs_dir() / f"{job_id}.log"
+
+    def _log(self, job_id: str, line: str) -> None:
+        """作业日志（SSE /jobs/{id}/events 读取此文件；失败不影响作业）。"""
+        try:
+            with self.log_path(job_id).open("a", encoding="utf-8") as fh:
+                fh.write(f"[{datetime.now():%H:%M:%S}] {line}\n")
+        except Exception:
+            pass
 
     def artifact_path(self, job_id: str, name: str) -> Path | None:
         job = self.get(job_id)
@@ -181,11 +203,14 @@ class IngestJobManager:
 
     # ── 执行 ──
     def _run(self, job: dict[str, Any]) -> None:
+        t0 = time.perf_counter()
         with self._lock:
             job["status"] = RUNNING
             job["started_at"] = _now()
             job["progress"] = {"phase": "start", "done": 0, "total": 0}
             self._persist(job)
+            self._audit("started", job)
+            self._log(job["id"], "job started")
         try:
             result = _execute_job(job, self._make_progress(job))
             with self._lock:
@@ -203,7 +228,15 @@ class IngestJobManager:
         finally:
             with self._lock:
                 job["finished_at"] = _now()
+                job["elapsed_ms"] = int((time.perf_counter() - t0) * 1000)
                 self._persist(job)
+                self._audit(str(job.get("status") or "finished"), job)
+                if job.get("status") == SUCCEEDED:
+                    self._log(job["id"], f"job succeeded elapsed_ms={job['elapsed_ms']}")
+                elif job.get("status") == FAILED:
+                    self._log(job["id"], f"job failed: {job.get('error')}")
+                elif job.get("status") == CANCELLED:
+                    self._log(job["id"], "job cancelled")
 
     def _make_progress(self, job: dict[str, Any]) -> Callable[..., None]:
         def progress(done: int, total: int, phase: str | None = None) -> None:
@@ -216,6 +249,10 @@ class IngestJobManager:
                     "total": int(total),
                 }
                 self._persist(job)
+                key = (job["progress"]["phase"], int(done), int(total))
+                if key != self._log_last.get(job["id"]) and not (done == 0 and total == 0):
+                    self._log_last[job["id"]] = key
+                    self._log(job["id"], f"[{key[0]}] {done}/{total}")
         return progress
 
     def _persist(self, job: dict[str, Any]) -> None:
@@ -223,6 +260,22 @@ class IngestJobManager:
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(job, ensure_ascii=False, default=str), encoding="utf-8")
         os.replace(tmp, path)
+
+    def _audit(self, event: str, job: dict[str, Any]) -> None:
+        """追加只写审计流水（不写文件内容/密钥；mapping_base64 必须剔除）。"""
+        try:
+            params = {k: v for k, v in (job.get("params") or {}).items()
+                      if k != "mapping_base64"}
+            record = {"ts": _now(), "event": event, "id": job.get("id"),
+                      "kind": job.get("kind"), "operator": job.get("operator", ""),
+                      "filename": job.get("filename", ""), "status": job.get("status", ""),
+                      "dry_run": job.get("dry_run"), "params": params}
+            path = _root() / "audit.jsonl"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+        except Exception:  # 审计失败不影响作业
+            pass
 
 
 def _normalize_chat(params: dict[str, Any]) -> Any:

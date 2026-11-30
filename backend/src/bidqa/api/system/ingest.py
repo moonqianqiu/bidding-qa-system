@@ -8,12 +8,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
+import csv
+import io
+import json
+import time
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Query
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import (FileResponse, JSONResponse, Response,
+                               StreamingResponse)
 from pydantic import BaseModel, Field
 
 from bidqa.application.ingest import job_manager as jm
@@ -86,10 +92,12 @@ def get_ingest_job(job_id: str, settings: Settings = Depends(get_settings)) -> A
 
 
 @router.post("/api/system/ingest/jobs")
-def create_ingest_job(payload: IngestJobRequest,
+def create_ingest_job(payload: IngestJobRequest, request: Request,
                       settings: Settings = Depends(get_settings)) -> Any:
     if not settings.INGEST_WEB_ENABLED:
         return _disabled()
+    identity = getattr(request.state, "identity", None)
+    operator = str(getattr(identity, "username", "") or "")
     params = {"sheet": payload.sheet, "batch_id": payload.batch_id,
               "source_type": payload.source_type, "title": payload.title,
               "url": payload.url, "summarize": payload.summarize,
@@ -130,11 +138,63 @@ def create_ingest_job(payload: IngestJobRequest,
                                 content=error_body(EC_VALIDATION, "空文件"))
     try:
         job = jm.get_manager().submit(payload.kind, name, content,
-                                      dry_run=payload.dry_run, params=params)
+                                      dry_run=payload.dry_run, params=params,
+                                      operator=operator)
     except jm.JobQueueFull:
         return JSONResponse(status_code=409,
                             content=error_body(EC_CONFLICT, "入库队列已满，请稍后再试"))
     return {"id": job["id"], "status": job["status"]}
+
+
+def _sse(payload: dict[str, Any]) -> str:
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+@router.get("/api/system/ingest/jobs/{job_id}/events")
+async def ingest_events(job_id: str,
+                        settings: Settings = Depends(get_settings)) -> Any:
+    """SSE 实时日志 + 进度（读 job 日志文件尾随；终态发 done 后结束）。"""
+    if not settings.INGEST_WEB_ENABLED:
+        return _disabled()
+    mgr = jm.get_manager()
+    if mgr.get(job_id) is None:
+        return _not_found()
+    log_path = mgr.log_path(job_id)
+
+    async def gen():
+        pos = 0
+        last_progress: Any = None
+        last_ping = time.monotonic()
+        while True:
+            job = mgr.get(job_id)
+            if job is None:
+                return
+            if log_path.exists():
+                try:
+                    with log_path.open("r", encoding="utf-8", errors="replace") as fh:
+                        fh.seek(pos)
+                        chunk = fh.read()
+                        pos = fh.tell()
+                except OSError:
+                    chunk = ""
+                for line in chunk.splitlines():
+                    yield _sse({"type": "log", "line": line})
+            progress = (job.get("status"), job.get("progress"))
+            if progress != last_progress:
+                last_progress = progress
+                yield _sse({"type": "progress", "status": job.get("status"),
+                            "progress": job.get("progress")})
+            if job.get("status") in jm.TERMINAL:
+                yield _sse({"type": "done", "status": job.get("status")})
+                return
+            if time.monotonic() - last_ping > 15:
+                last_ping = time.monotonic()
+                yield _sse({"type": "ping"})
+            await asyncio.sleep(0.8)
+
+    return StreamingResponse(
+        gen(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @router.post("/api/system/ingest/jobs/{job_id}/cancel")
@@ -153,3 +213,81 @@ def get_ingest_artifact(job_id: str, name: str,
     if path is None:
         return _not_found()
     return FileResponse(path, media_type="text/plain; charset=utf-8", filename=path.name)
+
+
+# ── 任务审计报表（操作人/耗时/结果摘要；CSV 导出）──
+def _audit_row(job: dict[str, Any]) -> dict[str, Any]:
+    result = job.get("result") or {}
+    summary: dict[str, Any] = {}
+    for key in ("rows", "chunks", "total", "upserted", "written", "mapping_items",
+                "review_items", "mapping_source", "engine", "estimate_only"):
+        if key in result:
+            summary[key] = result[key]
+    if isinstance(result.get("rejected"), list):
+        summary["rejected"] = len(result["rejected"])
+    estimate = result.get("estimate")
+    if isinstance(estimate, dict) and "tokens_total" in estimate:
+        summary["estimate_tokens"] = estimate["tokens_total"]
+    return {
+        "id": job.get("id", ""),
+        "operator": job.get("operator", ""),
+        "kind": job.get("kind", ""),
+        "filename": job.get("filename", ""),
+        "status": job.get("status", ""),
+        "dry_run": job.get("dry_run", False),
+        "created_at": job.get("created_at"),
+        "started_at": job.get("started_at"),
+        "finished_at": job.get("finished_at"),
+        "elapsed_ms": job.get("elapsed_ms"),
+        "summary": summary,
+        "artifacts": job.get("artifacts") or [],
+        "error": job.get("error", ""),
+    }
+
+
+def _audit_csv(rows: list[dict[str, Any]]) -> Response:
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["id", "operator", "kind", "filename", "status", "dry_run",
+                     "created_at", "started_at", "finished_at", "elapsed_ms",
+                     "summary", "artifacts", "error"])
+    for row in rows:
+        writer.writerow([
+            row["id"], row["operator"], row["kind"], row["filename"], row["status"],
+            row["dry_run"], row["created_at"] or "", row["started_at"] or "",
+            row["finished_at"] or "", row["elapsed_ms"] if row["elapsed_ms"] is not None else "",
+            json.dumps(row["summary"], ensure_ascii=False),
+            ",".join(row["artifacts"]), row["error"],
+        ])
+    return Response(
+        content="\ufeff" + buf.getvalue(),  # BOM：Excel 打开中文不乱码
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="ingest_audit.csv"'},
+    )
+
+
+@router.get("/api/system/ingest/audit")
+def ingest_audit(limit: int = Query(default=100, ge=1, le=500),
+                 kind: str | None = Query(default=None),
+                 status: str | None = Query(default=None),
+                 operator: str | None = Query(default=None),
+                 fmt: str | None = Query(default=None, alias="format"),
+                 settings: Settings = Depends(get_settings)) -> Any:
+    if not isinstance(limit, int):
+        limit = 100
+    if not settings.INGEST_WEB_ENABLED:
+        return _disabled()
+    rows: list[dict[str, Any]] = []
+    for job in jm.get_manager().list_jobs(200):
+        if kind and job.get("kind") != kind:
+            continue
+        if status and job.get("status") != status:
+            continue
+        if operator and operator not in str(job.get("operator") or ""):
+            continue
+        rows.append(_audit_row(job))
+        if len(rows) >= limit:
+            break
+    if fmt == "csv":
+        return _audit_csv(rows)
+    return {"rows": rows, "total": len(rows)}

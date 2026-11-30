@@ -166,6 +166,57 @@ def test_graph_clear_gate_requires_confirm() -> None:
     assert d1["status"] == jm.FAILED and "confirm_destructive" in d1["error"]
 
 
+def test_job_log_and_sse_events(settings_factory, monkeypatch) -> None:
+    monkeypatch.setattr(jm, "_execute_job", _fake_exec)
+    client = make_client(settings_factory, INGEST_WEB_ENABLED="true")
+    r = client.post("/api/system/ingest/jobs", json={
+        "kind": "db", "filename": "a.xlsx", "content_base64": _b64(b"x"), "dry_run": True})
+    jid = r.json()["id"]
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        if client.get(f"/api/system/ingest/jobs/{jid}").json()["status"] == jm.SUCCEEDED:
+            break
+        time.sleep(0.02)
+    log_text = jm.get_manager().log_path(jid).read_text(encoding="utf-8")
+    assert "job started" in log_text and "job succeeded" in log_text
+
+    resp = client.get(f"/api/system/ingest/jobs/{jid}/events")
+    assert resp.status_code == 200
+    assert "text/event-stream" in resp.headers["content-type"]
+    assert '"type": "log"' in resp.text and '"type": "done"' in resp.text
+
+
+def test_audit_jsonl_records_operator_and_events(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(jm, "_execute_job", _fake_exec)
+    mgr = jm.get_manager()
+    job = mgr.submit("db", "a.xlsx", b"x", dry_run=True, params={}, operator="alice")
+    _wait(lambda: mgr.get(job["id"]), lambda j: j and j["status"] == jm.SUCCEEDED)
+    lines = (tmp_path / "ingest" / "audit.jsonl").read_text(encoding="utf-8").splitlines()
+    events = [json.loads(line) for line in lines]
+    names = [e["event"] for e in events if e["id"] == job["id"]]
+    assert names[0] == "created" and "started" in names and "succeeded" in names
+    assert all(e["operator"] == "alice" for e in events if e["id"] == job["id"])
+
+
+def test_api_audit_report_and_csv(settings_factory, monkeypatch) -> None:
+    monkeypatch.setattr(jm, "_execute_job", _fake_exec)
+    client = make_client(settings_factory, INGEST_WEB_ENABLED="true")
+    r = client.post("/api/system/ingest/jobs", json={
+        "kind": "db", "filename": "a.xlsx", "content_base64": _b64(b"hi"), "dry_run": True})
+    jid = r.json()["id"]
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        if client.get(f"/api/system/ingest/jobs/{jid}").json()["status"] == jm.SUCCEEDED:
+            break
+        time.sleep(0.02)
+    body = client.get("/api/system/ingest/audit").json()
+    assert any(row["id"] == jid and row["status"] == "succeeded" for row in body["rows"])
+    csv_resp = client.get("/api/system/ingest/audit", params={"format": "csv"})
+    assert csv_resp.status_code == 200
+    assert "text/csv" in csv_resp.headers["content-type"]
+    assert "operator" in csv_resp.text and jid in csv_resp.text
+
+
 def test_estimate_normalize_pure() -> None:
     from bidqa.ingest.graph_build import estimate_normalize
 
