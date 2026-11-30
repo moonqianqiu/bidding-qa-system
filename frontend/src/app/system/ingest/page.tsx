@@ -43,6 +43,7 @@ function phaseText(p: string, t: Dict): string {
   switch (p) {
     case "start": return t.ingestPhaseStart;
     case "read": return t.ingestPhaseRead;
+    case "normalize": return t.ingestPhaseNormalize;
     case "parse": return t.ingestPhaseParse;
     case "split": return t.ingestPhaseSplit;
     case "summarize": return t.ingestPhaseSummarize;
@@ -60,10 +61,11 @@ function statusTone(s: string): string {
   return "text-accent";
 }
 
-function JobSummary({ job, t, onConfirmEstimate }: {
+function JobSummary({ job, t, onConfirmEstimate, onApplyMapping }: {
   job: IngestJob;
   t: Dict;
   onConfirmEstimate?: () => void;
+  onApplyMapping?: () => void;
 }) {
   const r = (job.result || {}) as Record<string, unknown>;
   const est = (r.estimate || null) as { tokens_total?: number; blocks?: number } | null;
@@ -81,6 +83,7 @@ function JobSummary({ job, t, onConfirmEstimate }: {
   if (est && typeof est.tokens_total === "number") {
     chips.push(`${t.ingestEstimate}: ${est.tokens_total} ${t.ingestTokens}`);
   }
+  if (r.estimate_only) chips.push(t.ingestEstimateOnly);
   const pct = job.progress.total > 0
     ? Math.min(100, Math.round((job.progress.done / job.progress.total) * 100))
     : null;
@@ -151,6 +154,17 @@ function JobSummary({ job, t, onConfirmEstimate }: {
           {t.ingestConfirmStart}（{est.tokens_total} {t.ingestTokens}）
         </button>
       )}
+
+      {job.kind === "graph" && job.dry_run && job.params?.normalize === true
+        && r.mapping_available === true && onApplyMapping && (
+        <button
+          onClick={onApplyMapping}
+          className="brand-grad mt-3 flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium text-white shadow-card transition hover:brightness-110"
+        >
+          <Icon name="graph" size={13} />
+          {t.ingestApplyMapping}
+        </button>
+      )}
     </div>
   );
 }
@@ -167,6 +181,8 @@ export default function IngestPage() {
   const [summarize, setSummarize] = useState(false);
   const [scopeBatch, setScopeBatch] = useState("");
   const [clear, setClear] = useState(false);
+  const [normalize, setNormalize] = useState(false);
+  const [mappingFile, setMappingFile] = useState<File | null>(null);
   const [dryRun, setDryRun] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -201,12 +217,13 @@ export default function IngestPage() {
     return () => window.clearInterval(id);
   }, [job, loadJobs]);
 
-  const start = async (opts?: { dry?: boolean; accept?: boolean }) => {
+  const start = async (opts?: { dry?: boolean; accept?: boolean; mappingFromJob?: string }) => {
     if ((kind !== "graph" && !file) || busy) return;
     const dry = opts?.dry ?? dryRun;
     const accept = opts?.accept ?? false;
+    const applying = kind === "graph" && (!!opts?.mappingFromJob || !!mappingFile);
     // LLM 摘要必须"先预估、确认后"才真跑（成本闸门）
-    if (summarize && !dry && !accept) {
+    if (kind === "pdf" && summarize && !dry && !accept) {
       setError(t.ingestNeedEstimate);
       return;
     }
@@ -219,12 +236,17 @@ export default function IngestPage() {
         source_type: sourceType.trim() || undefined,
         title: title.trim() || undefined,
         url: url.trim() || undefined,
-        summarize, accept_estimate: accept,
+        summarize: kind === "pdf" ? summarize : false,
+        accept_estimate: accept,
         scope_batch: kind === "graph" ? (scopeBatch.trim() || undefined) : undefined,
         clear: kind === "graph" ? clear : undefined,
         confirm_destructive: kind === "graph" ? clear : undefined,
-        normalize: false,
+        normalize: kind === "graph" ? (applying ? false : normalize) : false,
+        mapping_from_job: opts?.mappingFromJob,
       };
+      if (kind === "graph" && mappingFile && !opts?.mappingFromJob) {
+        payload.mapping_base64 = await readBase64(mappingFile);
+      }
       if (kind !== "graph" && file) {
         payload.filename = file.name;
         payload.content_base64 = await readBase64(file);
@@ -340,6 +362,19 @@ export default function IngestPage() {
                         className="rounded-lg border border-line bg-panel-2 px-2.5 py-1.5 text-xs text-fg outline-none focus:border-accent/50"
                       />
                     </label>
+                    <label className="flex items-center gap-1.5 text-xs text-dim">
+                      <input type="checkbox" checked={normalize} onChange={(e) => setNormalize(e.target.checked)} />
+                      {t.ingestNormalize}
+                    </label>
+                    <label className="flex flex-col gap-1 text-xs text-dim">
+                      {t.ingestMappingFile}
+                      <input
+                        type="file"
+                        accept=".json,application/json"
+                        onChange={(e) => setMappingFile(e.target.files?.[0] ?? null)}
+                        className="rounded-lg border border-line bg-panel-2 px-2.5 py-1.5 text-xs text-fg file:mr-2 file:rounded-md file:border-0 file:bg-accent-soft file:px-2 file:py-1 file:text-accent"
+                      />
+                    </label>
                     <label className="flex items-center gap-1.5 text-xs text-danger">
                       <input type="checkbox" checked={clear} onChange={(e) => setClear(e.target.checked)} />
                       {t.ingestClear}
@@ -350,6 +385,9 @@ export default function IngestPage() {
 
               {kind === "graph" && (
                 <p className="mt-2 text-[11px] text-faint">{t.ingestGraphHint}</p>
+              )}
+              {kind === "graph" && normalize && (
+                <p className="mt-1 text-[11px] text-faint">{t.ingestNormalizeHint}</p>
               )}
 
               <div className="mt-3 flex flex-wrap items-center gap-3">
@@ -380,7 +418,15 @@ export default function IngestPage() {
               <JobSummary
                 job={job}
                 t={t}
-                onConfirmEstimate={() => void start({ dry: false, accept: true })}
+                onConfirmEstimate={() => {
+                  // PDF 摘要 → 真跑；图谱归一 → 先跑 LLM 预览（仍 dry-run，不写库）
+                  if (kind === "graph" && normalize) void start({ dry: true, accept: true });
+                  else void start({ dry: false, accept: true });
+                }}
+                onApplyMapping={() => {
+                  if (mappingFile) void start({ dry: false });
+                  else void start({ dry: false, mappingFromJob: job.id });
+                }}
               />
             )}
 

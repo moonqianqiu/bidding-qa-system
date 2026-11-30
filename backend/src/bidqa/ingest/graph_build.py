@@ -362,6 +362,42 @@ def _mapping_items(mapping: dict[str, dict[str, str]]) -> int:
     return sum(len(table) for table in mapping.values())
 
 
+_GRAPH_SQL = ("SELECT project_no, project_name, subject_matter, winner, purchaser, "
+              "agency, region, award_amount, publish_date FROM bidding_procurement")
+
+
+def load_rows(pg: PgConn, scope_batch: str | None = None) -> list[Any]:
+    """读业务库行；scope_batch 指定=只取该批次（缺省=全表，带跨批次合并告警）。"""
+    if scope_batch:
+        return pg.connection().execute(
+            f"{_GRAPH_SQL} WHERE batch_id = %s", (scope_batch,)).fetchall()
+    logger.warning(
+        "建图未限定批次（scope_batch=None）：全表建图，跨批次同号项目在 "
+        "Neo4j project_no 唯一键下会合并/覆盖（docs/01 §4.3）；需要按批次建图请传 --scope-batch")
+    return pg.connection().execute(_GRAPH_SQL).fetchall()
+
+
+def estimate_normalize(entities: dict[str, list[str]],
+                       *, batch_size: int = NORMALIZE_BATCH_NAMES) -> dict[str, Any]:
+    """F5 归一成本预估（不调模型）：字段名数/批次数/粗略 token。
+
+    口径：只归一 NORMALIZE_FIELDS；<2 个名字不切批（与 normalize_entities 一致）。
+    token 近似：每批约 800 输入 + 400 输出（提示词 + 名字列表 + JSON 回复）。"""
+    fields: dict[str, dict[str, int]] = {}
+    batches_total = 0
+    for field in NORMALIZE_FIELDS:
+        names = entities.get(field) or []
+        n_batches = 0
+        if len(names) >= 2:
+            n_batches = sum(1 for _ in _batch_names(names, max_names=batch_size))
+        fields[field] = {"names": len(names), "batches": n_batches}
+        batches_total += n_batches
+    tin = batches_total * 800
+    tout = batches_total * 400
+    return {"fields": fields, "batches": batches_total,
+            "tokens_in": tin, "tokens_out": tout, "tokens_total": tin + tout}
+
+
 def build_graph(pg: PgConn, neo: NeoClient, chat: ChatClient | None = None,
                 batch: str = "default", dry_run: bool = False,
                 clear: bool = False, *, normalize: bool = False,
@@ -376,17 +412,7 @@ def build_graph(pg: PgConn, neo: NeoClient, chat: ChatClient | None = None,
     scope_batch（P1-16）：指定=只取该批次行；缺省=全表（保持旧行为，但 Neo4j
     `project_no` 唯一键下跨批次同号项目会合并/覆盖——显式告警，建图范围要收窄时传批次）。
     """
-    sql = ("SELECT project_no, project_name, subject_matter, winner, purchaser, "
-           "agency, region, award_amount, publish_date FROM bidding_procurement")
-    if scope_batch:
-        rows = pg.connection().execute(
-            f"{sql} WHERE batch_id = %s", (scope_batch,)).fetchall()
-    else:
-        logger.warning(
-            "建图未限定批次（scope_batch=None）：全表建图，跨批次同号项目在 "
-            "Neo4j project_no 唯一键下会合并/覆盖（docs/01 §4.3）；"
-            "需要按批次建图请传 --scope-batch")
-        rows = pg.connection().execute(sql).fetchall()
+    rows = load_rows(pg, scope_batch)
     entities = extract_entities(rows)
     if on_progress is not None:  # Web 入库进度：读库+抽取完成（CLI 不传=零影响）
         on_progress(0, len(rows))

@@ -498,6 +498,8 @@ export type IngestCreatePayload = {
   clear?: boolean;
   confirm_destructive?: boolean;
   normalize?: boolean;
+  mapping_from_job?: string;
+  mapping_base64?: string;
 };
 
 export const createIngestJob = (payload: IngestCreatePayload) =>

@@ -150,14 +150,14 @@ def test_api_graph_needs_no_file(settings_factory, monkeypatch) -> None:
     client = make_client(settings_factory, INGEST_WEB_ENABLED="true")
     r = client.post("/api/system/ingest/jobs", json={"kind": "graph", "dry_run": True})
     assert r.status_code == 200 and r.json()["id"]
-    # P2c 不支持归一：显式拒绝
-    bad = client.post("/api/system/ingest/jobs",
-                      json={"kind": "graph", "dry_run": True, "normalize": True})
-    assert bad.status_code == 400
+    # P2d：归一已支持（创建阶段不再拒绝）
+    n = client.post("/api/system/ingest/jobs",
+                    json={"kind": "graph", "dry_run": True, "normalize": True})
+    assert n.status_code == 200 and n.json()["id"]
 
 
-def test_graph_clear_gate_and_normalize_reject() -> None:
-    """清空重建必须确认；归一留 P2d —— 都在连库/写库前失败（不碰真实 Neo4j）。"""
+def test_graph_clear_gate_requires_confirm() -> None:
+    """清空重建必须确认（在连库/写库前失败，不碰真实 Neo4j）。"""
     mgr = jm.get_manager()
     j1 = mgr.submit("graph", "graph", b"", dry_run=True,
                     params={"clear": True, "confirm_destructive": False})
@@ -165,10 +165,32 @@ def test_graph_clear_gate_and_normalize_reject() -> None:
                lambda j: j and j["status"] in (jm.SUCCEEDED, jm.FAILED))
     assert d1["status"] == jm.FAILED and "confirm_destructive" in d1["error"]
 
-    j2 = mgr.submit("graph", "graph", b"", dry_run=True, params={"normalize": True})
-    d2 = _wait(lambda: mgr.get(j2["id"]),
+
+def test_estimate_normalize_pure() -> None:
+    from bidqa.ingest.graph_build import estimate_normalize
+
+    entities = {"winner": [f"w{i}" for i in range(120)],
+                "purchaser": ["p1"], "agency": []}
+    est = estimate_normalize(entities)
+    assert est["fields"]["winner"]["batches"] == 3   # 120 / 50
+    assert est["fields"]["purchaser"]["batches"] == 0  # <2 名不切批
+    assert est["tokens_total"] > 0
+
+
+def test_graph_mapping_upload_invalid_and_missing() -> None:
+    """非法上传映射 / 找不到预览映射 → 在连库前失败（不碰真实 Neo4j）。"""
+    mgr = jm.get_manager()
+    bad = mgr.submit("graph", "graph", b"", dry_run=True,
+                     params={"mapping_base64": _b64(b"not json")})
+    d1 = _wait(lambda: mgr.get(bad["id"]),
                lambda j: j and j["status"] in (jm.SUCCEEDED, jm.FAILED))
-    assert d2["status"] == jm.FAILED and "P2d" in d2["error"]
+    assert d1["status"] == jm.FAILED and "映射文件" in d1["error"]
+
+    miss = mgr.submit("graph", "graph", b"", dry_run=True,
+                      params={"mapping_from_job": "deadbeef"})
+    d2 = _wait(lambda: mgr.get(miss["id"]),
+               lambda j: j and j["status"] in (jm.SUCCEEDED, jm.FAILED))
+    assert d2["status"] == jm.FAILED and "找不到" in d2["error"]
 
 
 def test_pdf_summarize_estimate_and_gate() -> None:

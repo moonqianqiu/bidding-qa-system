@@ -49,6 +49,8 @@ class IngestJobRequest(BaseModel):
     clear: bool = False
     confirm_destructive: bool = False
     normalize: bool = False
+    mapping_from_job: str | None = Field(default=None, max_length=64)  # 用预览任务的映射
+    mapping_base64: str | None = Field(default=None)                   # 上传修正后的映射 JSON
 
 
 def _disabled() -> JSONResponse:
@@ -95,13 +97,11 @@ def create_ingest_job(payload: IngestJobRequest,
               "llm_channel": payload.llm_channel,
               "scope_batch": payload.scope_batch, "clear": payload.clear,
               "confirm_destructive": payload.confirm_destructive,
-              "normalize": payload.normalize}
+              "normalize": payload.normalize,
+              "mapping_from_job": payload.mapping_from_job,
+              "mapping_base64": payload.mapping_base64}
 
     if payload.kind == "graph":  # 图谱：无需上传文件（读 PG 业务库）
-        if payload.normalize:
-            return JSONResponse(status_code=400,
-                                content=error_body(EC_VALIDATION,
-                                                   "实体归一（F5）将在 P2d 提供"))
         name = (payload.filename or "graph").strip() or "graph"
         content = b""
     else:

@@ -393,6 +393,12 @@ const zh = {
   ingestMapped: "映射",
   ingestReview: "待复核",
   ingestPhaseRead: "读取",
+  ingestPhaseNormalize: "归一",
+  ingestNormalize: "实体归一（LLM，先预览 token 估算）",
+  ingestNormalizeHint: "流程：估算 → 预览映射（LLM）→ 复核/修正 → 应用建图",
+  ingestMappingFile: "上传修正映射 JSON（可选，应用时使用）",
+  ingestApplyMapping: "应用映射建图",
+  ingestEstimateOnly: "仅估算（未调模型）",
   ingestLoadFail: "加载失败",
 };
 
@@ -783,6 +789,12 @@ const en: Dict = {
   ingestMapped: "mapped",
   ingestReview: "review",
   ingestPhaseRead: "read",
+  ingestPhaseNormalize: "normalize",
+  ingestNormalize: "Entity normalization (LLM; preview token estimate first)",
+  ingestNormalizeHint: "Flow: estimate → preview mapping (LLM) → review/refine → apply to graph",
+  ingestMappingFile: "Upload corrected mapping JSON (optional; used on apply)",
+  ingestApplyMapping: "Apply mapping & build",
+  ingestEstimateOnly: "estimate only (no model call)",
   ingestLoadFail: "Failed to load",
 };
 

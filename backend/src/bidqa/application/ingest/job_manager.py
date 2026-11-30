@@ -10,9 +10,12 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import os
 import queue
+import shutil
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -222,7 +225,59 @@ class IngestJobManager:
         os.replace(tmp, path)
 
 
-# ── 管道执行（两条确定性管道；测试可 monkeypatch 本函数）──
+def _normalize_chat(params: dict[str, Any]) -> Any:
+    """归一用的 LLM 客户端：默认数据加工批量通道，chat 可切主模型槽。"""
+    if str(params.get("llm_channel") or "batch") == "chat":
+        from bidqa.clients.chat_factory import build_chat_for
+        return build_chat_for(None)
+    from bidqa.clients.chat_factory import build_subject_batch_chat
+    return build_subject_batch_chat()
+
+
+def _artifacts_dir(job_id: str) -> Path:
+    d = _uploads_dir() / job_id / "artifacts"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _collect_graph_artifacts(job: dict[str, Any], result: dict[str, Any]) -> None:
+    """把 build_graph 落在 data/processed 的映射/复核产物拷进 job artifacts 供下载。"""
+    base = _artifacts_dir(job["id"])
+    for key, name in (("mapping_json", "mapping.json"), ("review_csv", "review.csv")):
+        src = result.get(key)
+        if src and Path(str(src)).is_file():
+            shutil.copy2(str(src), base / name)
+            if name not in job["artifacts"]:
+                job["artifacts"].append(name)
+        result.pop(key, None)
+    result["mapping_available"] = "mapping.json" in job["artifacts"]
+
+
+def _artifact_mapping_path(job_id: str) -> Path | None:
+    p = _uploads_dir() / job_id / "artifacts" / "mapping.json"
+    return p if p.is_file() else None
+
+
+def _write_uploaded_mapping(job: dict[str, Any], mapping_b64: Any) -> Path:
+    """解码上传的修正映射 → artifacts/mapping_uploaded.json，并做字段校验。"""
+    from bidqa.ingest.graph_build import load_mapping_file
+
+    try:
+        raw = base64.b64decode(str(mapping_b64), validate=True)
+    except (binascii.Error, ValueError):
+        raise RuntimeError("映射文件 base64 非法") from None
+    path = _artifacts_dir(job["id"]) / "mapping_uploaded.json"
+    path.write_bytes(raw)
+    try:
+        load_mapping_file(path)  # 字段/值校验（非法 → ValueError）
+    except Exception as exc:
+        raise RuntimeError(f"映射文件非法: {str(exc)[:200]}") from exc
+    if "mapping_uploaded.json" not in job["artifacts"]:
+        job["artifacts"].append("mapping_uploaded.json")
+    return path
+
+
+# ── 管道执行（确定性/LLM 管道；测试可 monkeypatch 本函数）──
 def _execute_job(job: dict[str, Any],
                  progress: Callable[..., None]) -> dict[str, Any]:
     upload = job["upload_path"]
@@ -329,26 +384,70 @@ def _execute_job(job: dict[str, Any],
                 "collection_count": repo.count()}
 
     if job["kind"] == "graph":
-        if bool(params.get("normalize")):
-            raise RuntimeError("实体归一（F5）在 P2d 提供；当前仅支持确定性建图")
+        from bidqa.database.factory import build_neo, build_pg
+        from bidqa.ingest import graph_build as gb
+
         clear = bool(params.get("clear"))
         if clear and not bool(params.get("confirm_destructive")):
             raise RuntimeError("清空重建是破坏性操作，需确认（confirm_destructive=true）")
-        from bidqa.database.factory import build_neo, build_pg
-        from bidqa.ingest.graph_build import build_graph
+        scope_batch = str(params.get("scope_batch") or "") or None
+        batch = str(params.get("batch_id") or f"web-{job['id']}")
+        normalize = bool(params.get("normalize"))
+        mapping_from_job = str(params.get("mapping_from_job") or "") or None
+        mapping_b64 = params.get("mapping_base64") or None
 
+        # 1) 归一：未带 accept_estimate → 只估算（不调模型）；确认后 → LLM 预览（必须 dry-run）
+        if normalize:
+            pg = build_pg()
+            if pg is None:
+                raise RuntimeError("PostgreSQL 未配置或不可用")
+            progress(0, 0, "read")
+            if not bool(params.get("accept_estimate")):
+                rows = gb.load_rows(pg, scope_batch)
+                estimate = gb.estimate_normalize(gb.extract_entities(rows))
+                return {"dry_run": True, "estimate_only": True, "rows": len(rows),
+                        "batch_scope": scope_batch, "estimate": estimate,
+                        "mapping_source": "estimate"}
+            if not job["dry_run"]:
+                raise RuntimeError("实体归一需先预览映射并复核，再应用建图（不能直接写库）")
+            chat = _normalize_chat(params)
+            if chat is None:
+                raise RuntimeError("数据加工模型未配置（SUBJECT_BATCH_* 或主模型）")
+            neo = build_neo()
+            if neo is None:
+                raise RuntimeError("Neo4j 未配置或不可用")
+            progress(0, 0, "normalize")
+            result = gb.build_graph(
+                pg, neo, chat=chat, batch=batch, dry_run=True, clear=False,
+                normalize=True, scope_batch=scope_batch,
+                on_progress=lambda d, t: progress(d, t, "normalize"))
+            _collect_graph_artifacts(job, result)
+            result.pop("mapping", None)
+            result.pop("review", None)
+            return result
+
+        # 2) 应用：上传修正映射 > 预览任务产物 > 恒等映射（后两种零模型调用）
+        mapping_path = None
+        mapping_source = "identity"
+        if mapping_b64:
+            mapping_path = _write_uploaded_mapping(job, mapping_b64)
+            mapping_source = "uploaded"
+        elif mapping_from_job:
+            mapping_path = _artifact_mapping_path(mapping_from_job)
+            if mapping_path is None:
+                raise RuntimeError("找不到该预览任务的映射产物（mapping.json）")
+            mapping_source = "preview"
         pg, neo = build_pg(), build_neo()
         if pg is None or neo is None:
             raise RuntimeError("PostgreSQL/Neo4j 未配置或不可用")
         progress(0, 0, "read")
         phase = "read" if job["dry_run"] else "write"
-        result = build_graph(
-            pg, neo, chat=None,
-            batch=str(params.get("batch_id") or f"web-{job['id']}"),
-            dry_run=job["dry_run"], clear=clear, normalize=False,
-            scope_batch=(str(params.get("scope_batch") or "") or None),
+        result = gb.build_graph(
+            pg, neo, chat=None, batch=batch, dry_run=job["dry_run"], clear=clear,
+            normalize=False, mapping_file=mapping_path, scope_batch=scope_batch,
             on_progress=lambda d, t: progress(d, t, phase))
-        result.pop("mapping", None)   # 映射明细不进 job JSON（P2d 走 artifacts）
+        result["mapping_source"] = mapping_source
+        result.pop("mapping", None)
         result.pop("review", None)
         return result
 
