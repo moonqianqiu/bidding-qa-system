@@ -10,6 +10,7 @@ import DashboardPage from "@/app/dashboard/page";
 import EvalPage from "@/app/eval/page";
 import GraphPage from "@/app/graph/page";
 import SystemSettingsPage from "@/app/system/page";
+import IngestPage from "@/app/system/ingest/page";
 
 // 404 兜底页：大号渐变 404 + 提示语，居中
 function NotFound() {
@@ -37,6 +38,7 @@ export default function App() {
       <Route path="/graph" element={<GraphPage />} />
       <Route path="/eval" element={<EvalPage />} />
       <Route path="/system" element={<SystemSettingsPage />} />
+      <Route path="/system/ingest" element={<IngestPage />} />
       <Route path="*" element={<NotFound />} />
     </Routes>
   );

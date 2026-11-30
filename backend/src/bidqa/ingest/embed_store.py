@@ -23,6 +23,7 @@ avgdl 口径与漂移治理：norm 依赖**全集合**平均词元数。全量 i
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from bidqa.clients.siliconflow import DataSourceError, EmbeddingClient
@@ -46,7 +47,8 @@ def encode_text(chunk: Chunk) -> str:
 
 
 def ingest_chunks(repo: QdrantRepo, chunks: list[Chunk],
-                  embedding: EmbeddingClient | None, batch_size: int = 64) -> IngestReport:
+                  embedding: EmbeddingClient | None, batch_size: int = 64,
+                  on_progress: Callable[[int, int], None] | None = None) -> IngestReport:
     total = len(chunks)
     rejected: list[str] = []
     valid: list[Chunk] = []
@@ -80,6 +82,8 @@ def ingest_chunks(repo: QdrantRepo, chunks: list[Chunk],
         upserted += repo.upsert(
             part, dense[i:i + batch_size], sparse[i:i + batch_size], bm25,
         )
+        if on_progress is not None:  # Web 入库进度：按批回调（CLI 不传=零影响）
+            on_progress(min(i + batch_size, len(valid)), len(valid))
     # 学习型 sparse 实写条数（upsert 对 None 跳通道，database/qdrant.py——与落库一致）
     sparse_written = sum(1 for s in sparse if s is not None) if use_dense else 0
     return IngestReport(total=total, rejected=rejected, embedded=use_dense,

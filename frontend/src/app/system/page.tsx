@@ -19,6 +19,7 @@ function groupTitle(id: string, t: Dict): string {
     embedding: t.agEmbedding, rerank: t.agRerank, qdrant: t.agQdrant,
     neo4j: t.agNeo4j, postgres: t.agPostgres, web: t.agWeb,
     agent: t.agAgent, users: t.agUsers, api: t.agApi, subject: t.agSubject,
+    ingest: t.agIngest,
   };
   return map[id] ?? id;
 }

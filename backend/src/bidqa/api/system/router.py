@@ -13,6 +13,7 @@ from fastapi import APIRouter
 from bidqa.api.system.console import router as console_router
 from bidqa.api.system.conv_admin import router as conv_admin_router
 from bidqa.api.system.env_settings import router as env_settings_router
+from bidqa.api.system.ingest import router as ingest_router
 from bidqa.api.system.metrics import router as metrics_router
 from bidqa.api.system.providers import router as providers_router
 from bidqa.api.system.users import router as users_router
@@ -24,3 +25,4 @@ router.include_router(providers_router)
 router.include_router(users_router)
 router.include_router(conv_admin_router)
 router.include_router(env_settings_router)
+router.include_router(ingest_router)

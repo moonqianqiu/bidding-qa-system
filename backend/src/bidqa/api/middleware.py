@@ -31,7 +31,8 @@ AUTH_EXEMPT_PATHS = (HEALTH_PATH, "/api/auth/login", "/api/auth/guest", "/api/au
 # 控制台域（A15/B11/B12）：前缀匹配，动态子路径一并覆盖
 ADMIN_ONLY_PREFIXES = ("/api/system/console", "/api/system/users",
                        "/api/system/conversations", "/api/system/settings",
-                       "/api/system/metrics", "/api/system/logs")
+                       "/api/system/metrics", "/api/system/logs",
+                       "/api/system/ingest")
 GUEST_BLOCKED_PREFIXES = ("/api/vision", "/api/conversations")
 
 

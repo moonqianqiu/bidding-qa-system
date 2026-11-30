@@ -110,6 +110,9 @@ export default function UserBox(p: Props) {
           {isAdmin && (
             <MenuItem icon="sliders" label={t.advancedSettings} href="/system" onClick={close} />
           )}
+          {isAdmin && (
+            <MenuItem icon="database" label={t.ingestTitle} href="/system/ingest" onClick={close} />
+          )}
           <div className="my-1 h-px bg-line" />
           <MenuItem
             icon="logout"

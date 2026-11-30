@@ -39,7 +39,7 @@ class Field:
 # 固定分组顺序（前端按此渲染顺序）
 GROUPS: tuple[str, ...] = (
     "chat", "vision", "ocr", "judge", "embedding", "rerank",
-    "qdrant", "neo4j", "postgres", "web", "agent", "users", "api", "subject",
+    "qdrant", "neo4j", "postgres", "web", "agent", "users", "api", "subject", "ingest",
 )
 
 _FIELDS: tuple[Field, ...] = (
@@ -103,6 +103,9 @@ _FIELDS: tuple[Field, ...] = (
     Field("SUBJECT_BATCH_BASE_URL", "subject", "str"),
     Field("SUBJECT_BATCH_API_KEY", "subject", "secret"),
     Field("SUBJECT_BATCH_MODEL", "subject", "str"),
+    # 数据入库 Web（admin-only）
+    Field("INGEST_WEB_ENABLED", "ingest", "bool"),
+    Field("INGEST_MAX_UPLOAD_MB", "ingest", "int"),
 )
 
 _KEY_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")

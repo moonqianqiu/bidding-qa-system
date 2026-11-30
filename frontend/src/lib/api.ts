@@ -462,3 +462,62 @@ export const updateEnvSettings = (updates: Record<string, string>) =>
       body: JSON.stringify({ updates }),
     },
   );
+
+// ── 数据入库（Web，admin-only；P1：db / knowledge）──
+export type IngestKind = "db" | "knowledge";
+export type IngestJob = {
+  id: string;
+  kind: IngestKind;
+  filename: string;
+  status: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "interrupted" | string;
+  dry_run: boolean;
+  params: Record<string, unknown>;
+  created_at: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+  progress: { phase: string; done: number; total: number };
+  result?: Record<string, unknown> | null;
+  error?: string;
+  artifacts?: string[];
+};
+
+export type IngestCreatePayload = {
+  kind: IngestKind;
+  filename: string;
+  content_base64: string;
+  dry_run: boolean;
+  sheet?: string;
+  batch_id?: string;
+};
+
+export const createIngestJob = (payload: IngestCreatePayload) =>
+  jfetch<{ id: string; status: string }>("/api/system/ingest/jobs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+
+export const getIngestJobs = (limit = 50) =>
+  jfetch<{ jobs: IngestJob[] }>(`/api/system/ingest/jobs?limit=${limit}`);
+
+export const getIngestJob = (id: string) =>
+  jfetch<IngestJob>(`/api/system/ingest/jobs/${id}`);
+
+export const cancelIngestJob = (id: string) =>
+  jfetch<{ cancelled: boolean }>(`/api/system/ingest/jobs/${id}/cancel`, { method: "POST" });
+
+/** 下载产物（拒收/警告清单）：带 Authorization 取 blob 再触发浏览器下载。 */
+export async function downloadIngestArtifact(id: string, name: string): Promise<void> {
+  const token = getToken();
+  const resp = await fetch(`/api/system/ingest/jobs/${id}/artifacts/${name}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!resp.ok) throw new ApiError(`下载失败 HTTP ${resp.status}`, resp.status, 0);
+  const blob = await resp.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(url);
+}

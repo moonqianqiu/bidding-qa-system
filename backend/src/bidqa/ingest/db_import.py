@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -87,7 +88,8 @@ def read_rows(path: str | Path, sheet: str | None = None) -> tuple[list[dict[str
 
 
 def import_db(xlsx_path: str | Path, repo: BpRepo, batch_id: str,
-              dry_run: bool = False, sheet: str | None = None) -> dict[str, Any]:
+              dry_run: bool = False, sheet: str | None = None,
+              on_progress: Callable[[int, int], None] | None = None) -> dict[str, Any]:
     rows, warnings = read_rows(xlsx_path, sheet=sheet)
     if dry_run:
         print(f"[dry-run] 将写入 {len(rows)} 条（batch_id={batch_id}）")
@@ -96,5 +98,9 @@ def import_db(xlsx_path: str | Path, repo: BpRepo, batch_id: str,
         for w in warnings:
             print("  警告:", w, file=sys.stderr)
         return {"rows": len(rows), "dry_run": True, "warnings": warnings}
+    if on_progress is not None:  # Web 入库进度：写库前后各一次（CLI 不传=零影响）
+        on_progress(0, len(rows))
     written = repo.upsert_bp(rows, batch_id)
+    if on_progress is not None:
+        on_progress(len(rows), len(rows))
     return {"rows": len(rows), "written": written, "warnings": warnings}
