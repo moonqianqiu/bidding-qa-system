@@ -245,3 +245,16 @@ def test_minimal_run_emits_chat_turn_tree(settings_factory, monkeypatch) -> None
     llm_spans = [s for s in spans if s.name == "llm.chat_stream"]
     assert len(llm_spans) == 2
     assert [s.attributes["outcome"] for s in llm_spans] == ["tool_calls", "text"]
+    # B 扩充：chat.turn 收尾结构化属性 + 每轮 kind/工具数 + 工具结果长度 + LLM 维度
+    assert root.attributes["outcome"] == "ok"
+    assert root.attributes["rounds"] == 2
+    assert root.attributes["tool_calls"] == 1
+    assert root.attributes["hit_cap"] is False and root.attributes["clarify"] is False
+    assert root.attributes["answer_len"] > 0 and root.attributes["sources"] >= 1
+    round_spans = [s for s in spans if s.name == "agent.round"]
+    assert round_spans[-1].attributes["kind"] == "final"       # 末轮文本收口
+    assert round_spans[0].attributes.get("kind") != "final"    # 首轮走了工具
+    assert round_spans[0].attributes["tool_calls"] == 1
+    assert tool_span.attributes["result_len"] > 0
+    assert llm_spans[0].attributes["tools_len"] == 1
+    assert llm_spans[0].attributes["messages_len"] >= 1

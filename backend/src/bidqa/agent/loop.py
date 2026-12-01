@@ -137,7 +137,7 @@ class AgentLoop:
         reflect_checked = False  # WP5a：自检本身也只做 1 次（need_more=false 不重复烧调用）
         while rounds < MAX_ROUNDS:
             rounds += 1
-            with span("agent.round", round=rounds):  # WP3：每轮一个 span（子树见 runner/rag 各自埋点）
+            with span("agent.round", round=rounds) as round_span:  # WP3：每轮一个 span（子树见 runner/rag 各自埋点）
                 if rounds >= MAX_ROUNDS - 1 and rounds > 1:
                     # 触顶预警（hit_cap 治理）：倒数第二轮起提示模型收口。
                     # 用 user 角色**追加在末尾**（非 system）：既满足严格模板（system 只能
@@ -149,6 +149,7 @@ class AgentLoop:
                 events("status", {"stage": "分析中"})
                 kind, payload_a, payload_b = self._stream_round(
                     messages, mounted, events, rounds)
+                set_attr(round_span, "kind", kind)  # 本轮走向：final / tool
                 if kind == "final":  # 本轮没调工具 → 正文即最终回答（已真流式）
                     return self._finalize(payload_a, messages, names, result, rounds, events,
                                           t0, mounted=mounted,
@@ -158,6 +159,7 @@ class AgentLoop:
                 if not result.first_tool:
                     result.first_tool = calls[0][1]
                 result.tool_trace.append([{"name": n, "arguments": a} for _, n, a in calls])
+                set_attr(round_span, "tool_calls", len(calls))
 
                 events("status", {"stage": "取数中"})
                 # 实时步骤（B）：模型已决定工具 → 先推 tool_call（名称+参数），执行后再推
@@ -268,11 +270,13 @@ class AgentLoop:
         """
         content_parts: list[str] = []
         tc_acc: dict[int, dict] = {}
-        # WP3：LLM 调用 span（model/round 白名单元数据；outcome 流末回填）
+        # WP3：LLM 调用 span（model/round/messages_len/tools_len 白名单元数据；outcome 流末回填）
+        schemas = mounted.openai_schemas()
         with span("llm.chat_stream", model=getattr(self.chat, "model", ""),
-                  round=rounds) as llm_span:
+                  round=rounds, messages_len=len(messages),
+                  tools_len=len(schemas)) as llm_span:
             for kind, payload in self.chat.chat_stream_round(
-                    normalize_system_messages(messages), mounted.openai_schemas(),
+                    normalize_system_messages(messages), schemas,
                     temperature=self.temperature):
                 if kind == "content":
                     content_parts.append(payload)

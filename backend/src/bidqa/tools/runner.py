@@ -179,6 +179,10 @@ class ToolRunner:
                 _, payload, ok, ms = result
                 set_attr(tool_span, "outcome", "ok" if ok else "error")
                 set_attr(tool_span, "elapsed_ms", ms)
+                text = payload.get("text")
+                set_attr(tool_span, "result_len", len(text) if isinstance(text, str) else 0)
+                if "empty" in payload:  # 检索类工具：空结果标记（只计数/状态，无正文）
+                    set_attr(tool_span, "empty", bool(payload["empty"]))
                 if not ok and payload.get("error"):
                     set_attr(tool_span, "error", str(payload["error"]))  # 结构性错误串（脱敏面同日志）
                 return result

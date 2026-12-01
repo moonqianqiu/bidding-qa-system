@@ -105,7 +105,7 @@ class Retriever:
     def retrieve(self, question: str, top_k: int = FINAL_TOP_K) -> RetrievalResult:
         """WP3：rag.retrieve span——只放 top_k/hits/mode/degraded/_cached 白名单元数据，
         问题原文不入 span；真检索体在 _retrieve_uncached（原缩进，pyrefly baseline 列位不漂移）。"""
-        with span("rag.retrieve", top_k=top_k) as rag_span:
+        with span("rag.retrieve", top_k=top_k, question_len=len(question)) as rag_span:
             key = (question, top_k)
             if (cached := self._cache.get(key)) is not None:
                 set_attr(rag_span, "cached", True)

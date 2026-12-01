@@ -24,7 +24,7 @@ from bidqa.application.image.refs import image_context_block
 from bidqa.clients.chat_factory import build_chat_for
 from bidqa.clients.siliconflow import DataSourceError
 from bidqa.database.factory import build_bp_repo, build_conversation_store, build_neo
-from bidqa.obs.tracing import span
+from bidqa.obs.tracing import set_attr, span
 from bidqa.rag.factory import build_retriever, build_reranker
 from bidqa.tools.runner import ToolRunner
 from bidqa.clients.web_factory import build_web_clients
@@ -88,8 +88,26 @@ def run_chat_job(job: ChatJob, emit: EventFn) -> JobOutcome:
     with span("chat.turn", provider=job.provider or "", is_guest=job.is_guest,
               question_len=len(job.message), lang=job.lang,
               web_enabled=job.web_enabled,
-              has_conversation=bool(job.conversation_id)):
-        return _run_chat_turn(job, emit, t0)
+              has_conversation=bool(job.conversation_id)) as turn_span:
+        try:
+            outcome = _run_chat_turn(job, emit, t0)
+        except Exception as exc:
+            set_attr(turn_span, "outcome", "error")
+            set_attr(turn_span, "error_type", type(exc).__name__)
+            raise
+        # 收尾结构化元数据（白名单：只计数/状态/长度，绝不放问题原文或回答正文）
+        r = outcome.result
+        set_attr(turn_span, "outcome", "degraded" if r.degraded else "ok")
+        set_attr(turn_span, "rounds", r.rounds)
+        set_attr(turn_span, "tool_calls", sum(len(x) for x in r.tool_trace))
+        set_attr(turn_span, "hit_cap", r.hit_cap)
+        set_attr(turn_span, "clarify", r.clarify)
+        set_attr(turn_span, "degraded", len(r.degraded))
+        set_attr(turn_span, "sources", len(r.sources))
+        set_attr(turn_span, "charts", len(r.charts))
+        set_attr(turn_span, "answer_len", len(r.answer))
+        set_attr(turn_span, "elapsed_ms", int((time.perf_counter() - t0) * 1000))
+        return outcome
 
 
 def _run_chat_turn(job: ChatJob, emit: EventFn, t0: float) -> JobOutcome:
