@@ -269,11 +269,12 @@ run_inner() {
   sweep_neo4j_jvm
   sweep_neo4j_wrapper
   stop_pid_file qdrant.pid Qdrant 6333
+  bash "$ROOT/deploy/emb/emb-stop-win.sh" 2>/dev/null || msg "embedding: 停止失败（可手动结束 :8003）"
   stop_pg
   sleep 2
   msg "── 残留检测 ──"
   leftover=0
-  for p in 8000 7474 7687 6333 5432; do
+  for p in 8000 8003 7474 7687 6333 5432; do
     if port_up "$p"; then msg "  警告：端口 $p 仍有监听（属主 pid $(port_owner "$p")，可 taskkill //PID 处理）"; leftover=1; fi
   done
   [ "$leftover" -eq 0 ] && msg "  无残留，端口已全部释放"

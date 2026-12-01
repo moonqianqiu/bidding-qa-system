@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 一键启动（M0-4 基础版）：PostgreSQL → Qdrant → Neo4j → backend(uvicorn workers=1)。
+# 一键启动（M0-4 基础版）：PostgreSQL → Qdrant → Neo4j → embedding(本地 ONNX) → backend(uvicorn workers=1)。
 # 幂等：已在运行的服务自动跳过。首次运行自动从模板创建 backend/.env。
 # 注意：workers=1 是硬性约定（docs/01 §6，进程内状态假定单进程）。
 # NIGHT-032（2026-11-22）：backend 改以 CREATE_NEW_PROCESS_GROUP 派生（监听 pid =
@@ -42,7 +42,7 @@ if [ ! -f "$ROOT/backend/.env" ]; then
   echo "已从模板创建 backend/.env（占位配置；聊天/嵌入等能力需填真实 API key）"
 fi
 
-echo "== 1/4 PostgreSQL =="
+echo "== 1/5 PostgreSQL =="
 if port_up 5432; then
   echo "  已在运行 (:5432)"
 elif [ ! -f "$ROOT/data/db/postgres/PG_VERSION" ]; then
@@ -52,7 +52,7 @@ else
   wait_port 5432 PostgreSQL 60 || echo "  警告：PostgreSQL 未就绪，对应能力将降级（docs/01 §5）"
 fi
 
-echo "== 2/4 Qdrant =="
+echo "== 2/5 Qdrant =="
 if port_up 6333; then
   echo "  已在运行 (:6333，属主 pid $(port_owner 6333))"
 else
@@ -63,7 +63,7 @@ else
   port_owner 6333 > "$RUN/qdrant.pid"   # 记录真实监听者（winpid）；旧 $! 是包装进程，杀不准
 fi
 
-echo "== 3/4 Neo4j =="
+echo "== 3/5 Neo4j =="
 if port_up 7474; then
   echo "  已在运行 (:7474)"
 elif [ ! -f "$ROOT/services/neo4j/bin/neo4j.bat" ]; then
@@ -93,7 +93,30 @@ else
   fi
 fi
 
-echo "== 4/4 backend =="
+echo "== 4/5 embedding（本地 bge-m3 ONNX int8）=="
+EMB_MODEL="$ROOT/data/models/bge-m3-onnx/model_int8.onnx"
+EMB_TOK="$ROOT/data/models/bge-m3/tokenizer.json"
+if [ -f "$EMB_MODEL" ] && [ -f "$EMB_TOK" ]; then
+  if curl -s --noproxy '*' --max-time 2 http://127.0.0.1:8003/health >/dev/null 2>&1; then
+    echo "  已在运行 (:8003)"
+  else
+    bash "$ROOT/deploy/emb/emb-start-win.sh" || echo "  警告：嵌入服务启动失败，检索将降级（BM25 灾备）"
+    ready=0
+    for _ in $(seq 1 60); do
+      if curl -s --noproxy '*' --max-time 2 http://127.0.0.1:8003/health >/dev/null 2>&1; then ready=1; break; fi
+      sleep 2
+    done
+    if [ "$ready" -eq 1 ]; then
+      echo "  嵌入服务就绪 (:8003)"
+    else
+      echo "  警告：嵌入服务 120s 未就绪（模型加载慢/端口占用），检索将降级"
+    fi
+  fi
+else
+  echo "  跳过：本地 ONNX 模型未安装（$EMB_MODEL）"
+fi
+
+echo "== 5/5 backend =="
 if port_up 8000; then
   echo "  已在运行 (:8000，属主 pid $(port_owner 8000))——要跑新代码先 bash deploy/stop.sh"
 else

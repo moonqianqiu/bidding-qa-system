@@ -2,7 +2,7 @@
 
 > 可自托管的招投标领域 RAG + Agent 问答系统：用户用自然语言提问，系统自动判断去
 > **知识库 / 知识图谱 / 业务数据库 / 联网** 取数，给出**带来源引用**的答案，数字类问题自动配图表。
-> 状态：**v2.7 自建 bge-m3 + 学习型 sparse**（2026-11-23：嵌入换自建端点恒返回 dense+sparse、hybrid 恢复两路 RRF、BM25 长度归一 b=0.5；2026-11-26 删除深度思考特性；2026-11-30 Web 数据入库 P1-P2d + 审计/SSE、全站视觉重构）——后端测试 839 例、分层守卫 R1-R11、pyrefly 存量冻结基线零新增。
+> 状态：**v2.7 自建 bge-m3 + 学习型 sparse**（2026-11-23：嵌入换自建端点恒返回 dense+sparse、hybrid 恢复两路 RRF、BM25 长度归一 b=0.5；2026-11-26 删除深度思考特性；2026-11-30 Web 数据入库 P1-P2d + 审计/SSE、全站视觉重构）——后端测试 857 例、分层守卫 R1-R11、pyrefly 存量冻结基线零新增。
 > 本文边界：只回答「这是什么、怎么跑起来、下一份文档读哪个」。
 
 ## 1. 能力与边界
@@ -37,9 +37,9 @@ deploy/    启停编排脚本                              start / stop / status
 eval/      黄金集                                  golden/（用例，入 git）；评测快照在 backend/eval/results/（gitignore）
 ```
 
-- **模型面全 API 化**：本地零 GPU 零模型。主模型 / 视觉 / 判分**三槽位**各自一份
+- **模型面**：除嵌入外全部 API 化（本地无 GPU）。主模型 / 视觉 / 判分**三槽位**各自一份
   `{base_url, api_key, model}` 配置，同一 **OpenAI-compatible** 适配器覆盖，无预置厂商枚举；
-  嵌入走**自建 bge-m3**（SLali L20，OpenAI 兼容，稠密 1024 + 学习型稀疏一次返回；第三方端点亦可配，缺 sparse 时自动退化单路），重排走 bge-reranker-v2-m3；本地 jieba BM25 灾备通道。
+  嵌入走**本机 bge-m3 ONNX int8**（`127.0.0.1:8003`，CPU，稠密 1024 + 学习型稀疏一次返回；第三方端点亦可配，缺 sparse 时自动退化单路），重排走 bge-reranker-v2-m3；本地 jieba BM25 灾备通道。
 - 分层职责、接口契约、数据模型、配置三列表、进程模型的**权威定义**：
   [docs/01_系统框架设计.md](./docs/01_系统框架设计.md)；总体图解：[docs/04_项目结构流程图.md](./docs/04_项目结构流程图.md)。
 
@@ -49,7 +49,7 @@ eval/      黄金集                                  golden/（用例，入 git
 bash deploy/download-services.sh && bash deploy/install-services.sh   # 首次：绿色安装数据服务
 cd backend && uv sync && cp .env.example .env                         # 填三槽位等配置（docs/01 §5）
 cd frontend && npm install
-bash deploy/start.sh                                                  # PG → Qdrant → Neo4j → 后端
+bash deploy/start.sh                                                  # PG → Qdrant → Neo4j → 本机嵌入 → 后端
 cd frontend && npm run dev                                            # http://127.0.0.1:3000
 ```
 
@@ -86,7 +86,7 @@ cd frontend && npm run dev                                            # http://1
 ## 6. 质量与验收
 
 ```bash
-cd backend && uv run pytest -q        # 全量全绿（服务离线时集成例 skip 属预期；当前 839 例）
+cd backend && uv run pytest -q        # 全量全绿（服务离线时集成例 skip 属预期；当前 857 例）
 cd frontend && npm run typecheck      # 前端类型检查（Vite 版，CI 同款 npx tsc --noEmit）
 bash deploy/e2e-chat.sh               # SSE 三走向（机器断言版；真实调用主模型）
 cd backend && uv run bidqa eval --golden ../eval/golden/agent_v0.jsonl --mode agent
