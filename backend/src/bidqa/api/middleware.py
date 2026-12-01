@@ -33,7 +33,7 @@ ADMIN_ONLY_PREFIXES = ("/api/system/console", "/api/system/users",
                        "/api/system/conversations", "/api/system/settings",
                        "/api/system/metrics", "/api/system/logs",
                        "/api/system/ingest")
-GUEST_BLOCKED_PREFIXES = ("/api/vision", "/api/conversations")
+GUEST_BLOCKED_PREFIXES = ("/api/vision", "/api/files", "/api/conversations")
 
 
 def _unauthorized() -> JSONResponse:

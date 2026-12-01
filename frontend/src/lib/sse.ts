@@ -34,6 +34,7 @@ export async function streamChat(
     message: string;
     web_enabled: boolean;
     image_refs?: string[]; // A3：/api/vision 换得的引用，服务端按 ref 注入图片描述
+    file_refs?: string[]; // F2：/api/files/parse 换得的引用（≤3），服务端注入临时文件上下文
     provider?: string | null; // A12/C8 档位路由（空 = 默认槽位）
     client_msg_id: string;
     lang?: "zh" | "en"; // P1：界面语言 → 回答语言（缺省 zh，后端 Literal 契约）

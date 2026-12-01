@@ -17,7 +17,8 @@ import { useTheme } from "@/features/chat/useTheme";
 import { useCapabilities } from "@/features/chat/useCapabilities";
 import { useChatSessions } from "@/features/chat/useChatSessions";
 import { useChatStream } from "@/features/chat/useChatStream";
-import { useImageAttachment, type DocMode } from "@/features/chat/useImageAttachment";
+import { useImageAttachments, type DocMode } from "@/features/chat/useImageAttachment";
+import { useFileAttachments } from "@/features/chat/useFileAttachments";
 import { exportChatMarkdown } from "@/features/chat/exportMarkdown";
 import Sidebar from "@/features/chat/Sidebar";
 import ChatPanel from "@/features/chat/ChatPanel";
@@ -61,7 +62,9 @@ export default function Home() {
   const sessions = useChatSessions(authUser);
   const stream = useChatStream(authUser, sessions, webEnabled,
                                caps.provider, lang === "en" ? "en" : "zh");
-  const images = useImageAttachment();
+  const images = useImageAttachments();
+  const fileAttachments = useFileAttachments(caps.fileLimits);
+  const isAdmin = authUser?.role === "admin";
   const { active } = sessions;
 
   // v2.3 双通道：发送前先解析图片换 image_ref（失败=不带图继续，chip 留错态）。
@@ -71,9 +74,25 @@ export default function Home() {
   activeIdRef.current = sessions.activeId;
   const handleSend = async (text: string) => {
     const targetId = sessions.activeId;
-    const ref = await images.prepareForSend(docMode);
+    const fileRefs = fileAttachments.prepareForSend(); // 文件已解析，发送只带 ref
+    const imageRefs = await images.prepareForSend(docMode);
     if (targetId !== activeIdRef.current) return;
-    await stream.send(text, ref ? [ref] : undefined);
+    await stream.send(text, imageRefs.length ? imageRefs : undefined,
+                       fileRefs.length ? fileRefs : undefined);
+  };
+
+  // 统一附件入口：一次选择可混合图片与文件；**图片+文件合计 ≤3**（health 下发）。
+  const handlePickFiles = (picked: File[]) => {
+    const maxTotal = caps.fileLimits?.max_total ?? 3;
+    const used = images.attachments.length + fileAttachments.files.length;
+    const room = Math.max(0, maxTotal - used);
+    const allowed = picked.filter((f) => !f.type.startsWith("image/")
+      || (caps.visionReady && !isGuest)); // vision 未就绪时不收图片
+    const chosen = allowed.slice(0, room);
+    const imagesPicked = chosen.filter((f) => f.type.startsWith("image/"));
+    const docs = chosen.filter((f) => !f.type.startsWith("image/"));
+    if (imagesPicked.length) images.pickImages(imagesPicked);
+    if (docs.length) fileAttachments.addFiles(docs);
   };
 
   const handleLogout = useCallback(async () => {
@@ -182,13 +201,20 @@ export default function Home() {
           webReady={caps.webReady}
           visionReady={caps.visionReady && !isGuest} // 游客禁传图（服务端 vision 403 双保险）
           visionOcrReady={caps.visionOcrReady && !isGuest}
-          attachment={images.attachment}
+          attachReady={!isGuest}
+          attachLimit={caps.fileLimits?.max_total ?? 3}
+          attachments={images.attachments}
+          fileAttachments={fileAttachments.files}
           preparing={images.preparing}
           docMode={docMode}
           onToggleWeb={() => setWebEnabled((v) => !v)}
           onToggleDocMode={() => setDocMode((m) => (m === "ocr" ? "auto" : "ocr"))}
-          onPickFile={images.pickFile}
-          onRemoveAttachment={images.remove}
+          onPickFiles={handlePickFiles}
+          onRemoveImage={images.remove}
+          onRemoveFile={fileAttachments.remove}
+          onFileRange={fileAttachments.setRange}
+          onFileRangeText={fileAttachments.setRangeText}
+          showIngestLink={isAdmin}
           onSend={handleSend}
           onStop={stream.stop}
           providers={isGuest ? null : caps.providers}

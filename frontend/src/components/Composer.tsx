@@ -6,8 +6,8 @@
 // 「+」仅 vision 就绪时显示（capabilities.vision），按文档解析开关仅 OCR 就绪时显示。
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { useI18n } from "@/lib/i18n";
-import type { Attachment } from "@/lib/types";
+import { useI18n, type Dict } from "@/lib/i18n";
+import type { Attachment, FileAttachment } from "@/lib/types";
 import type { Providers } from "@/lib/api";
 import type { DocMode } from "@/features/chat/useImageAttachment";
 import Icon from "./Icon";
@@ -20,13 +20,20 @@ export default function Composer({
   webReady,
   visionReady,
   visionOcrReady,
-  attachment,
+  attachReady,
+  attachLimit,
+  attachments,
+  fileAttachments,
   preparing,
   docMode,
   onToggleWeb,
   onToggleDocMode,
-  onPickFile,
-  onRemoveAttachment,
+  onPickFiles,
+  onRemoveImage,
+  onRemoveFile,
+  onFileRange,
+  onFileRangeText,
+  showIngestLink,
   onSend,
   onStop,
   streaming,
@@ -39,13 +46,20 @@ export default function Composer({
   webReady: boolean;
   visionReady: boolean;
   visionOcrReady: boolean;
-  attachment: Attachment | null;
+  attachReady: boolean;           // 非游客：文件上传始终可用（图片另由 visionReady 门控）
+  attachLimit: number;            // 图片+文件合计上限（health 下发）
+  attachments: Attachment[];      // 图片附件（可多张，与文件合计 ≤3）
+  fileAttachments: FileAttachment[];
   preparing: boolean;
   docMode: DocMode;
   onToggleWeb: () => void;
   onToggleDocMode: () => void;
-  onPickFile: (file: File) => void;
-  onRemoveAttachment: () => void;
+  onPickFiles: (files: File[]) => void;
+  onRemoveImage: (id: string) => void;
+  onRemoveFile: (id: string) => void;
+  onFileRange: (id: string, range: string) => void;
+  onFileRangeText: (id: string, range: string) => void;
+  showIngestLink?: boolean;       // 管理员：失败/截断时给「去入库」链接
   onSend: (text: string) => void;
   onStop: () => void;
   streaming: boolean;
@@ -73,41 +87,56 @@ export default function Composer({
 
   const submit = () => {
     const value = text.trim();
-    if (!value || disabled || streaming || preparing) return;
+    const filesParsing = fileAttachments.some((f) => f.status === "parsing");
+    if (!value || disabled || streaming || preparing || filesParsing) return;
     onSend(value);
     setText("");
   };
+  const attachFull = attachments.length + fileAttachments.length >= attachLimit;
 
   return (
     <div className="border-t border-line bg-base/85 px-3 py-3 backdrop-blur-md">
       <div className="mx-auto max-w-3xl">
-        {(preparing || attachment) && (
-          <div className="mb-2 flex items-center px-1 text-[11px]">
-            {preparing ? (
+        {(preparing || attachments.length > 0 || fileAttachments.length > 0) && (
+          <div className="mb-2 flex flex-wrap items-center gap-1.5 px-1 text-[11px]">
+            {preparing && (
               <span className="flex items-center gap-1.5 text-faint">
                 <Icon name="image" size={13} />
                 {t.analyzing}
               </span>
-            ) : attachment ? (
+            )}
+            {attachments.map((a) => (
               <span
-                title={attachment.error ? t.visionError : attachment.name}
+                key={a.id}
+                title={a.error ? t.visionError : a.name}
                 className={`inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 ${
-                  attachment.error ? "border-danger/40 bg-danger/10 text-danger" : "border-line bg-panel-2 text-dim"
+                  a.error ? "border-danger/40 bg-danger/10 text-danger" : "border-line bg-panel-2 text-dim"
                 }`}
               >
                 <Icon name="image" size={12} className="shrink-0" />
                 <span className="max-w-64 truncate">
-                  {attachment.error ? t.visionError : attachment.name}
+                  {a.error ? t.visionError : a.name}
                 </span>
                 <button
-                  onClick={onRemoveAttachment}
+                  onClick={() => onRemoveImage(a.id)}
                   aria-label={t.remove}
                   className="text-faint hover:text-fg"
                 >
                   <Icon name="x" size={12} />
                 </button>
               </span>
-            ) : null}
+            ))}
+            {fileAttachments.map((f) => (
+              <FileChip
+                key={f.id}
+                file={f}
+                t={t}
+                showIngest={!!showIngestLink}
+                onRemove={onRemoveFile}
+                onRange={onFileRange}
+                onRangeText={onFileRangeText}
+              />
+            ))}
           </div>
         )}
         <div className="flex items-end gap-2 rounded-2xl border border-line bg-panel p-1.5 shadow-card transition focus-within:border-accent/50 focus-within:ring-2 focus-within:ring-accent/20">
@@ -137,13 +166,14 @@ export default function Composer({
                 : "flex shrink-0 items-center gap-1.5"
             }
           >
-            {visionReady && (
+            {attachReady && (
               <>
                 <button
                   onClick={() => fileRef.current?.click()}
-                  disabled={disabled || streaming || preparing}
-                  title={t.attach}
-                  aria-label={t.attach}
+                  disabled={disabled || streaming || preparing || attachFull}
+                  title={attachFull ? t.attachLimitHint
+                    : visionReady ? t.attach : t.attachFiles}
+                  aria-label={t.attachFiles}
                   className={`flex shrink-0 items-center justify-center rounded-xl border border-line py-2 text-dim transition hover:border-accent/40 hover:text-accent disabled:cursor-not-allowed disabled:opacity-40 ${
                     grown ? "w-full" : "w-9"
                   }`}
@@ -153,11 +183,12 @@ export default function Composer({
                 <input
                   ref={fileRef}
                   type="file"
-                  accept="image/*"
+                  multiple
+                  accept={visionReady ? "image/*,.pdf,.txt,.md" : ".pdf,.txt,.md"}
                   className="hidden"
                   onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) onPickFile(file);
+                    const picked = Array.from(e.target.files ?? []);
+                    if (picked.length) onPickFiles(picked);
                     e.target.value = ""; // 同名文件可重复选择
                   }}
                 />
@@ -189,7 +220,7 @@ export default function Composer({
             {webReady && (
               <Toggle icon="globe" label={t.webSearch} on={webEnabled} onChange={onToggleWeb} />
             )}
-            {attachment && visionOcrReady && (
+            {visionOcrReady && attachments.length > 0 && (
               <Toggle
                 icon="image"
                 label={t.parseAsDoc}
@@ -208,6 +239,77 @@ export default function Composer({
         </div>
       </div>
     </div>
+  );
+}
+
+function FileChip({
+  file, t, showIngest, onRemove, onRange, onRangeText,
+}: {
+  file: FileAttachment;
+  t: Dict;
+  showIngest: boolean;
+  onRemove: (id: string) => void;
+  onRange: (id: string, range: string) => void;
+  onRangeText: (id: string, range: string) => void;
+}) {
+  const used = file.pagesUsed ?? [];
+  const pages = used.length > 1 ? `${used[0]}-${used[used.length - 1]}` : `${used[0] ?? ""}`;
+  const isFullText = file.pagesTotal === 1 && used[0] === 1;
+  const reason = file.reason === "unsupported_type" ? t.fileUnsupported
+    : file.reason === "too_large" ? t.fileTooLarge
+    : file.reason === "scanned_pdf" || file.reason === "no_text" ? t.fileScanned
+    : t.fileError;
+  const warn = file.status === "error" || file.status === "needs_range";
+  const canIngest = showIngest
+    && (file.status === "error" || file.status === "needs_range" || file.truncated);
+  return (
+    <span
+      title={file.error || file.name}
+      className={`inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 ${
+        warn ? "border-danger/40 bg-danger/10 text-danger" : "border-line bg-panel-2 text-dim"
+      }`}
+    >
+      <Icon name="database" size={12} className="shrink-0" />
+      <span className="max-w-44 truncate">{file.name}</span>
+      {file.status === "parsing" && <span className="text-faint">{t.fileParsing}</span>}
+      {file.status === "ready" && (
+        <span className="text-faint">
+          {file.truncated && <span className="text-danger">{t.fileTruncated} </span>}
+          {t.filePages}: {isFullText ? t.fileFullText : `${pages}/${file.pagesTotal}`}
+          {file.ocrPages?.length ? ` · ${t.fileOcrPages} ${file.ocrPages.length}` : ""}
+          {file.ocrSkipped?.length ? ` · ${t.fileOcrSkipped} ${file.ocrSkipped.length}` : ""}
+        </span>
+      )}
+      {file.status === "needs_range" && (
+        <>
+          <span className="text-danger">
+            {t.fileNeedsRange}（{t.fileTotal} {file.pagesTotal}）
+          </span>
+          <input
+            value={file.pageRange}
+            onChange={(e) => onRangeText(file.id, e.target.value)}
+            placeholder={t.fileRangePlaceholder}
+            className="w-16 rounded border border-line bg-panel px-1 py-0.5 text-[10px] text-fg outline-none"
+          />
+          <button onClick={() => onRange(file.id, file.pageRange)} className="text-accent">
+            {t.fileParse}
+          </button>
+        </>
+      )}
+      {file.status === "error" && <span className="text-danger">{reason}</span>}
+      {canIngest && (
+        <a href="/system/ingest" className="text-accent underline">
+          {t.goIngest}
+        </a>
+      )}
+      <button
+        onClick={() => onRemove(file.id)}
+        aria-label={t.remove}
+        className="text-faint hover:text-fg"
+      >
+        <Icon name="x" size={12} />
+      </button>
+    </span>
   );
 }
 

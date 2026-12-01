@@ -117,6 +117,7 @@ def chat_stream(payload: ChatStreamRequest, request: Request,
         conversation_id=payload.conversation_id,
         web_enabled=payload.web_enabled,
         image_refs=payload.image_refs,
+        file_refs=payload.file_refs,
         provider=effective_provider,  # P1-27：游客一律 None=主槽位
         lang=payload.lang,
         plan_enabled=settings.AGENT_PLAN_ENABLED,      # WP5a 开关（能力型，默认开）

@@ -100,7 +100,24 @@ export type Conversation = {
 // 图片附件（v2.3 双通道：选图只建档，发送时才经 /api/vision 换 ref；
 // error=解析失败，chip 留错态、发送继续但不带图）
 export type Attachment = {
+  id: string;
   name: string;
   ref?: string;
   error?: boolean;
+};
+
+// F2 聊天附件（PDF/TXT/MD，临时上下文）：选文件时解析，发送只带 file_ref。
+export type FileAttachment = {
+  id: string;
+  name: string;
+  status: "parsing" | "ready" | "needs_range" | "error";
+  pageRange: string;
+  ref?: string;
+  reason?: string;      // 后端 detail.reason（too_many_pages/scanned_pdf/...）
+  error?: string;       // 后端 message（兜底展示）
+  pagesUsed?: number[];
+  pagesTotal?: number;
+  truncated?: boolean;
+  ocrPages?: number[];
+  ocrSkipped?: number[];
 };

@@ -23,6 +23,13 @@ OCR_SYSTEM = (
     "看不清的字用「□」占位，不要猜测。")
 OCR_USER = "请提取这张图片中的全部文字。"
 
+# 入库场景（F2）：扫描页要落到与 pdfplumber 同构的 Markdown 契约，保留标题/表格结构
+INGEST_OCR_SYSTEM = (
+    "你是文档 OCR 提取助手。按阅读顺序提取整页文字，输出 Markdown："
+    "标题用 #/##，表格用 Markdown 管道表（保留表头与单元格内容）；"
+    "不要翻译、不要总结、不要添加任何解释或标注；看不清的字用「□」占位，不要猜测。")
+INGEST_OCR_USER = "请把这一页转换为 Markdown 文本。"
+
 
 def _vision_messages(system: str, user_text: str, data_url: str) -> list[dict]:
     """多模态 list-content 消息（同一 OpenAI-compatible 适配器）。"""
@@ -43,3 +50,8 @@ def route_desc_messages(data_url: str) -> list[dict]:
 def ocr_messages(data_url: str) -> list[dict]:
     """OCR 通道消息（看高分辨率原件，不看压缩预览）。"""
     return _vision_messages(OCR_SYSTEM, OCR_USER, data_url)
+
+
+def ingest_ocr_messages(data_url: str) -> list[dict]:
+    """PDF 扫描页入库消息（要求 Markdown 结构，与 pdfplumber 通道同构）。"""
+    return _vision_messages(INGEST_OCR_SYSTEM, INGEST_OCR_USER, data_url)

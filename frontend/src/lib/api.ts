@@ -8,10 +8,12 @@ import type { SSEEvent } from "./types";
 export class ApiError extends Error {
   status: number;
   code: number; // 后端 error_code（docs/01 §3.2），网络层错误为 0
-  constructor(message: string, status: number, code: number) {
+  detail?: unknown; // 错误体 detail（如文件页数超限的结构化补救信息）
+  constructor(message: string, status: number, code: number, detail?: unknown) {
     super(message);
     this.status = status;
     this.code = code;
+    this.detail = detail;
   }
 }
 
@@ -24,6 +26,7 @@ export async function jfetch<T>(url: string, init?: RequestInit): Promise<T> {
     const body = (await resp.json().catch(() => ({}))) as {
       message?: string;
       error_code?: number;
+      detail?: unknown;
     };
     const kicked =
       resp.status === 401 || (resp.status === 403 && body.error_code === 4031);
@@ -32,7 +35,7 @@ export async function jfetch<T>(url: string, init?: RequestInit): Promise<T> {
       window.location.assign("/login");
     }
     throw new ApiError(body.message ?? `HTTP ${resp.status}`, resp.status,
-      body.error_code ?? 0);
+      body.error_code ?? 0, body.detail);
   }
   return (await resp.json()) as T;
 }
@@ -43,6 +46,13 @@ export type Health = {
   status: string;
   capabilities: Record<string, boolean>;
   components: Record<string, { status: string; latency_ms: number }>;
+  chat_file?: {
+    max_total: number;
+    max_mb: number;
+    max_pages: number;
+    max_chars: number;
+    ocr_max_pages: number;
+  };
 };
 
 // ── 用户体系（docs/01 §3.1）──
@@ -159,6 +169,33 @@ export const postVision = (
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ image, filename, ...opts }),
+  });
+
+// ── 聊天附件（F2 临时上下文；不落库）──
+export type FileParseResult = {
+  file_ref: string;
+  filename: string;
+  engine: "pdf" | "txt" | "md";
+  pages_used: number[];
+  pages_total: number;
+  chars_used: number;
+  chars_total: number;
+  truncated: boolean;
+  preview: string;
+  ocr_pages: number[];
+  ocr_skipped_pages: number[];
+  ocr_failed_pages: number[];
+};
+
+export const postFileParse = (
+  content_base64: string,
+  filename: string,
+  page_range?: string,
+) =>
+  jfetch<FileParseResult>("/api/files/parse", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ filename, content_base64, page_range: page_range || undefined }),
   });
 
 // ── 控制台（A15/B11/B12；全部 admin-only，403 → /console 页内提示态）──

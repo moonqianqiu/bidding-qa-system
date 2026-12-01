@@ -88,9 +88,10 @@ export function useChatStream(
       text: string;
       clientMsgId: string;
       imageRefs?: string[];
+      fileRefs?: string[];
       regenerate?: boolean;
     }) => {
-      const { convoId, text, clientMsgId, imageRefs, regenerate } = opts;
+      const { convoId, text, clientMsgId, imageRefs, fileRefs, regenerate } = opts;
       const requestSeq = ++requestSeqRef.current;
       setStreaming(true);
       const guard = makeSeqGuard();
@@ -106,6 +107,7 @@ export function useChatStream(
           message: text,
           web_enabled: webEnabled,
           image_refs: imageRefs,
+          file_refs: fileRefs,
           provider: provider || null,
           client_msg_id: clientMsgId,
           lang: lang === "en" ? "en" : "zh", // P1：界面语言 → 回答语言
@@ -196,7 +198,7 @@ export function useChatStream(
   );
 
   const send = useCallback(
-    async (text: string, imageRefs?: string[]) => {
+    async (text: string, imageRefs?: string[], fileRefs?: string[]) => {
       if (!active || streaming || inFlightRef.current) return; // P0-6：同步闸门补 state 时窗
       inFlightRef.current = true;
       const convoId = active.id;
@@ -212,7 +214,7 @@ export function useChatStream(
         messages: [...c.messages, userMsg, assistantMsg],
         updatedAt: Date.now(),
       }));
-      await runStream({ convoId, text, clientMsgId: userMsg.id, imageRefs });
+      await runStream({ convoId, text, clientMsgId: userMsg.id, imageRefs, fileRefs });
     },
     [active, streaming, updateConvo, runStream],
   );

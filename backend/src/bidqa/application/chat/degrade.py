@@ -12,6 +12,7 @@ from typing import Any, Callable
 
 from bidqa.agent.loop import LoopResult
 from bidqa.agent.prompts import build_rag_direct_messages
+from bidqa.application.file.refs import file_context_block
 from bidqa.application.image.refs import image_context_block
 from bidqa.clients.chat_factory import build_chat_for
 from bidqa.clients.siliconflow import DataSourceError
@@ -22,7 +23,8 @@ EventFn = Callable[[str, dict[str, Any]], None]
 
 def direct_rag_answer(question: str, lang: str, image_refs: list[str],
                       emit: EventFn, reason: str,
-                      provider: str | None = None) -> LoopResult:
+                      provider: str | None = None, *,
+                      file_refs: list[str] | None = None) -> LoopResult:
     """降级直答：检索 → 有料生成（真流式）/ 无料诚实兜底；不编造、不挂死。
 
     provider 与主路径同源（build_chat_for）：只配命名档的部署主路径失败后，
@@ -37,11 +39,13 @@ def direct_rag_answer(question: str, lang: str, image_refs: list[str],
     result = retriever.retrieve(question)
     retrieve_ms = int((time.perf_counter() - t0) * 1000)
     image_block = image_context_block(image_refs)  # 降级路径同样带图片上下文
+    file_block = file_context_block(file_refs or [])  # 以及临时附件上下文
+    context_block = "\n\n".join(b for b in (image_block, file_block) if b)
     answer = ("The knowledge base does not cover this content." if lang == "en"
               else "知识库未包含相关内容。")
     if result.hits:
         messages = build_rag_direct_messages(result.hits, question, lang=lang,
-                                             extra_user_suffix=image_block)
+                                             extra_user_suffix=context_block)
         parts: list[str] = []
         try:
             for chunk in chat.chat_stream(messages):

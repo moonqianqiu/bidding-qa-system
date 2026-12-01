@@ -19,6 +19,7 @@ from bidqa.application.chat.degrade import direct_rag_answer
 from bidqa.application.chat.history import (
     defer_compress, guest_history, load_history, persist_result, strip_last_exchange,
 )
+from bidqa.application.file.refs import file_context_block
 from bidqa.application.image.refs import image_context_block
 from bidqa.clients.chat_factory import build_chat_for
 from bidqa.clients.siliconflow import DataSourceError
@@ -41,6 +42,7 @@ class ChatJob:
     conversation_id: str | None = None
     web_enabled: bool = False
     image_refs: list[str] = field(default_factory=list)
+    file_refs: list[str] = field(default_factory=list)  # F2 临时附件（RefStore TTL 10min）
     provider: str | None = None
     lang: str = "zh"
     plan_enabled: bool = False     # WP5a Plan-and-Solve 开关（同上：api 层自 AGENT_PLAN_ENABLED 注入）
@@ -111,7 +113,8 @@ def _run_chat_turn(job: ChatJob, emit: EventFn, t0: float) -> JobOutcome:
         try:
             emit("reset", {"reason": "agent_fallback"})  # P2-32：清空已流半截正文再降级（与 _stream_plain 断流即收口径对齐）
             result = direct_rag_answer(job.message, job.lang, job.image_refs,
-                                       emit, str(exc), provider=job.provider)
+                                       emit, str(exc), provider=job.provider,
+                                       file_refs=job.file_refs)
             result.conversation_id = job.conversation_id
             _persist_degrade(job, result, t0)  # 与主路径对称：降级回答同样可回放
             return JobOutcome(result=result)
@@ -174,6 +177,9 @@ def _run_main(job: ChatJob, emit: EventFn) -> JobOutcome:
     image_block = image_context_block(job.image_refs)
     if image_block:
         question = f"{question}\n\n{image_block}"
+    file_block = file_context_block(job.file_refs)  # 临时附件：同样只进模型、不落库
+    if file_block:
+        question = f"{question}\n\n{file_block}"
     result = loop.run(
         question, history=history,
         summary_text=prior_summary or None,

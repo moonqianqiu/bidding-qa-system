@@ -13,7 +13,7 @@ import psycopg
 from fastapi import APIRouter, Depends
 from neo4j import GraphDatabase
 
-from bidqa.config import Settings, get_settings
+from bidqa.config import CHAT_FILE_MAX_TOTAL, Settings, get_settings
 from bidqa.errors import safe_error
 
 router = APIRouter()
@@ -102,6 +102,13 @@ def health(settings: Settings = Depends(get_settings)) -> dict:
             "rerank": settings.has_rerank, "neo4j": settings.has_neo4j,
             "postgres": settings.has_postgres, "web_search": settings.has_web_search,
             "pdf_api": settings.has_pdf_api,
+        },
+        "chat_file": {  # A18 限额下发（前端预检/文案不再硬编码）
+            "max_total": CHAT_FILE_MAX_TOTAL,
+            "max_mb": settings.CHAT_FILE_MAX_MB,
+            "max_pages": settings.CHAT_FILE_MAX_PAGES,
+            "max_chars": settings.CHAT_FILE_MAX_CHARS,
+            "ocr_max_pages": settings.CHAT_FILE_OCR_MAX_PAGES,
         },
         "components": components,
         "cache": "30s",
