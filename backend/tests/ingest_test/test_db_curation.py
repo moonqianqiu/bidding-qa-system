@@ -7,9 +7,9 @@ from openpyxl import Workbook
 from bidqa.ingest.db_import import read_rows
 
 
-def test_curated_outlier_amount_becomes_unavailable(tmp_path) -> None:
-    """BZGY2023CG141 源表 66 亿明显错误 → None（不可用），并进 warning 清单；
-    未登记的行保持归一后的原值。"""
+def test_curated_outlier_amount_is_corrected(tmp_path) -> None:
+    """BZGY2023CG141 源表 66 亿明显错误 → 按用户拍板的量级修正写 660,000，
+    并进 warning 清单（标明是估算修正，不是源表原值）；未登记行保持归一后的原值。"""
     wb = Workbook()
     ws = wb.active
     ws.append(["项目编号", "项目名称", "中标金额"])
@@ -20,6 +20,6 @@ def test_curated_outlier_amount_becomes_unavailable(tmp_path) -> None:
 
     rows, warnings = read_rows(path)
     by_no = {r["project_no"]: r for r in rows}
-    assert by_no["BZGY2023CG141"]["award_amount"] is None  # 不猜值、不写 0
+    assert by_no["BZGY2023CG141"]["award_amount"] == 660_000  # 量级修正（估算值）
     assert by_no["IT-OK-1"]["award_amount"] == 660_000  # 未登记行不受影响
-    assert any("数据质量修正 BZGY2023CG141" in w for w in warnings)
+    assert any("数据质量修正 BZGY2023CG141" in w and "估算值" in w for w in warnings)

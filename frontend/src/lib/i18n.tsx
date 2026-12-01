@@ -198,7 +198,7 @@ const zh = {
   dashPurchaserTop: "采购人 Top10（中标金额，亿元）",
   dashSupplierTop: "供应商 Top10（中标金额，亿元）",
   dashAmountNote:
-    "注：1 笔源数据金额异常（涡阳托养服务源表 66 亿，核实为源数据错误）已记「不可用」，不计入金额榜。",
+    "注：1 笔源数据金额异常（涡阳托养服务源表 66 亿）已按量级修正为 66 万（估算值，非源表原值）。",
   dashFeedback: "问答反馈",
   dashSends: "发送次数",
   dashSendsNote: "本次进程启动以来累计（重启归零）",
@@ -612,7 +612,7 @@ const en: Dict = {
   dashPurchaserTop: "Top 10 purchasers (awarded, 100M CNY)",
   dashSupplierTop: "Top 10 suppliers (awarded, 100M CNY)",
   dashAmountNote:
-    "Note: one source record (a care-service project) reported 6.6bn CNY — verified as a source-data error and recorded as unavailable; excluded from amount charts.",
+    "Note: one source record (a care-service project) reported 6.6bn CNY; corrected to 0.66m CNY by order of magnitude (estimated, not the source value).",
   dashFeedback: "Answer feedback",
   dashSends: "Chat sends",
   dashSendsNote: "Cumulative since this process started (reset on restart)",

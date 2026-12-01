@@ -39,7 +39,7 @@
 |---|---|---|
 | **付费评测重跑（42 例）** | ✅ 2026-11-28 | 42/42 = 1.0，hit_cap 0，clarify 1.0，p95 22.3s；快照 `agent_20261128_agent_v0_7579232`（主模型实测 `sensenova-6.8-flash-lite`，flags 全关） |
 | **默认管理员口令（审计 P1-5）** | ✅ 2026-11-27 全收口 | 2026-11-27 拍板「两个都做」：①**检查逻辑改种子指纹比对**——种子时把该哈希另存 `app_settings.admin_seed_hash`，之后 `UsersStore.is_seed_password()` 只做哈希对哈希（加盐哈希不能拿默认值的新哈希去比）；`doctor`/`factory` 里的默认口令明文已删，输出三态 True/False/**None（旧库无指纹=判不了，绝不冒充没问题）**；旧库在 `reset` 时自动补记指纹（**仅 admin 角色**——非 admin 改密曾把测试用户哈希写成指纹导致假阴性，已加守卫与回归测试）；②**本机口令已改**（2026-11-27 执行 reset，吊销该账号全部会话）：`bidqa doctor` 由「? 无法判定」转为**无告警**；指纹=改密前那串、当前哈希≠指纹 → `is_seed_password(admin)` = False；实测新口令可登录、旧默认口令被拒 |
-| **离群值溯源** | ✅ 2026-12-01 | 甲方源表 `招标采购标的物信息提取训练数据.xlsx:3153` 确认 `BZGY2023CG141` 写的就是 **6,600,000,000**（66 亿）；同名项目 2024 版公开成交 **628,000 元**，量级差约 4 个数量级 → 判源数据抽取错误；真实值无法核实，按红线记「不可用」（`award_amount=NULL`，不猜值不记 0）。入库层 `ingest/curation.py` 固化修正（重导入仍生效并进 warning 清单），PG/Neo4j 已同步置空；8,489 行中 8,488 行有金额，看板/图谱不再出现 66 亿 |
+| **离群值溯源** | ✅ 2026-12-01 | 甲方源表 `招标采购标的物信息提取训练数据.xlsx:3153` 确认 `BZGY2023CG141` 写的就是 **6,600,000,000**（66 亿）；同名项目 2024 版公开成交 **628,000 元**，量级差约 4 个数量级 → 判源数据抽取错误。**用户拍板按量级修正为 660,000 元（66 万，估算值、非源表原值）**；入库层 `ingest/curation.py` 固化（重导入仍生效并进 warning 清单），PG/Neo4j 已同步；8,489 行全部有金额，看板标注「估算修正」 |
 | **真实 PDF 语料导入** | 🟡 缺原件 | `bidqa ingest pdf` 链路已通（MinerU + pdfplumber 兜底，有契约测试），Web 入库页的 `pdf` 任务也已接同一管道；缺 PDF 原件。CLI：`uv run bidqa ingest pdf --input x.pdf --source-type 法规 --title "…" --dry-run`；Web：`/system/ingest` 选 PDF 先 dry-run 看块数 |
 | **上传式招标文件解析** | ⏸ 以后做 | Web 入库只做「文件 → 知识库/业务库」的确定性入库，**不做**「用户传一份招标文件 → 抽取项目名/预算/资质要求/评分标准」的产品功能；依赖结构化抽取，用户拍板推迟 |
 | **A10 评测页详情图表** | ✅ 2026-11-30 | `/eval` 重做为**两轨质量仪表盘**：顶部 Agent/检索最新成绩、指标趋势、在线实时评测（仅 admin）、快照按 agent/retrieval 分 tab + 点行展开逐用例明细（失败标红）；所有关键指标带 `InfoDot` ⓘ 悬浮说明。后端 `/api/eval/runs` 新增 `?limit`/`?kind` 与轻量 `summary`（契约测试 `test_eval_runs_limit_and_kind_filter`） |
@@ -57,7 +57,7 @@
   `CHAT_MAX_TOKENS`=8192（思考型上游先烧 reasoning，预算不足正文空）；`USERS_ENABLED`=true（admin/admin123 种子，**建议改密**）。
   配置语义以 `docs/01` §5 为准
 - **服务**：8000 后端 / 3000 前端 dev / 5432 PG / 6333 Qdrant / 7474+7687 Neo4j（当前从**新仓**跑：C9 已切换）
-- **数据规模**：PG 8,489 行样例中标数据（**8,488 行有金额，1 行源数据错误记不可用**；subject_matter 全量回填；agency 非空 844 行，其余 7,645 行为空——源数据如此，非建图缺陷）、Neo4j 六类 **18,519 节点**（Project 8489 / Supplier 4001 / Purchaser 3495 / SubjectMatter 2188 / Agency 306 / Location 40）与 **34,800 边**（FOR/PROCURED/WON/IN 各 8,489 + AGENTED 844；2026-11-21 只读对账与 PG 逐项相等，0 孤立/0 自环/0 重复边）、Qdrant **792 点**（法规 695 块 + FAQ 23 条 + 旧 FAQ 74 点；NIGHT-050 删除全角/半角问号重复 FAQ 点 81152374，793→792，v1 已于 2026-11-23 删除；HNSW 未建）
+- **数据规模**：PG 8,489 行样例中标数据（**全部有金额；其中 1 行源数据错误已按量级修正为 66 万，估算值**；subject_matter 全量回填；agency 非空 844 行，其余 7,645 行为空——源数据如此，非建图缺陷）、Neo4j 六类 **18,519 节点**（Project 8489 / Supplier 4001 / Purchaser 3495 / SubjectMatter 2188 / Agency 306 / Location 40）与 **34,800 边**（FOR/PROCURED/WON/IN 各 8,489 + AGENTED 844；2026-11-21 只读对账与 PG 逐项相等，0 孤立/0 自环/0 重复边）、Qdrant **792 点**（法规 695 块 + FAQ 23 条 + 旧 FAQ 74 点；NIGHT-050 删除全角/半角问号重复 FAQ 点 81152374，793→792，v1 已于 2026-11-23 删除；HNSW 未建）
 - **数据位置**：`data/db/`（库文件）· `data/run/`（日志/pid）· `backend/eval/results/`（快照+判分缓存，**gitignore**）· `deploy/diagnosis/`（机器级排障归档）
 - **前端状态**：9 条路由；localStorage `bidqa.theme/lang/provider/token/user`；会话服务端主（conversations.user_id 归属）；侧栏只留「＋新会话 / 多选」，用户菜单承载 导出/看板/图谱/控制台/设置/高级设置（后四类管理页仅 admin）；视觉规范见记忆 `frontend-visual-style` 与 `frontend/src/app/globals.css` 语义 token
 - **结构地图**：`docs/01` §1 分层树 + `docs/04` §8 代码地图（v2.0 已对齐；旧路径 chat_stream.py/auth_core.py/service.py/postgres.py 均已不存在）
