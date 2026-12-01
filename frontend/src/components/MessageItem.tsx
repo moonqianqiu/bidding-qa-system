@@ -100,9 +100,11 @@ function toolIconName(name: string): "search" | "database" | "graph" | "globe" |
 export default function MessageItem({
   message,
   onFeedback,
+  onRegenerate,
 }: {
   message: ChatMessage;
   onFeedback?: (message: ChatMessage, rating: "up" | "down") => void;
+  onRegenerate?: () => void; // A7：仅最后一条回答由 ChatPanel 传入
 }) {
   const [copied, setCopied] = useState(false); // WP4 复制回答：✓ 显示 1.5s 后还原
   const { t } = useI18n();
@@ -296,6 +298,19 @@ export default function MessageItem({
           </div>
         )}
 
+        {/* A7：失败/中断的回答也可直接重跑（成功回答的入口在下方操作栏） */}
+        {onRegenerate && (message.error || message.interrupted) && (
+          <button
+            className="flex w-fit items-center gap-1 rounded-lg p-1.5 text-xs text-faint transition hover:bg-panel-2 hover:text-fg"
+            title={t.regenerate}
+            aria-label={t.regenerate}
+            onClick={onRegenerate}
+          >
+            <Icon name="refresh" size={14} />
+            {t.regenerate}
+          </button>
+        )}
+
         {!!message.charts?.length && (
           <div className="space-y-2">
             {message.charts.map((chart) => (
@@ -358,6 +373,16 @@ export default function MessageItem({
               >
                 <Icon name={copied ? "check" : "copy"} size={14} />
                 {copied && <span className="text-ok">{t.copied}</span>}
+              </button>
+            )}
+            {onRegenerate && (
+              <button
+                className="rounded-lg p-1.5 transition hover:bg-panel-2 hover:text-fg"
+                title={t.regenerate}
+                aria-label={t.regenerate}
+                onClick={onRegenerate}
+              >
+                <Icon name="refresh" size={14} />
               </button>
             )}
             <span className="ml-0.5">{fmtTime(message.ts)}</span>

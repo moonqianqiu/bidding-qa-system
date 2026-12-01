@@ -31,6 +31,7 @@ class FakeChat:
     def __init__(self, tools_script=None, plain_script=None):
         self.tools_script = list(tools_script or [])
         self.plain_script = list(plain_script or [])
+        self.calls: list[list[dict]] = []  # 模型实际收到的 messages（A7 断言上下文用）
 
     def chat_tools(self, messages, tools, temperature=0.3):
         return self.tools_script.pop(0)
@@ -39,6 +40,8 @@ class FakeChat:
         return self.plain_script.pop(0)
 
     def chat_stream_round(self, messages, tools, temperature=0.3):
+        self.calls.append([{"role": m.get("role"), "content": m.get("content")}
+                           for m in messages])
         item = self.tools_script.pop(0)
         if item.get("tool_calls"):
             for i, tc in enumerate(item["tool_calls"]):
@@ -616,6 +619,81 @@ def test_persist_attaches_done_for_restore(settings_factory, monkeypatch):
     # WP5b：轨迹字段随 done 落库，刷新后回放执行计划/已补查
     assert stored["done"]["schema_v"] == 2
     assert stored["done"]["plan_steps"] == [] and stored["done"]["reflected"] is False
+
+
+# ── A7 重新生成：就地替换上一轮 assistant，不新增重复问答对 ──
+class SeededPg:
+    """带初始会话的落库替身（regenerate 需要读到上一轮问答）。"""
+
+    def __init__(self, conv_id: str, items: list[dict], summary: str = ""):
+        self.conv_id = conv_id
+        self.row = {"id": conv_id, "title": "t", "provider": "",
+                    "messages": {"schema_v": 2, "items": items, "summary": summary}}
+        self.upserts: list[dict] = []
+
+    def get_conversation(self, conv_id, viewer_user_id=None, machine_domain=False):
+        return self.row if conv_id == self.conv_id else None
+
+    def upsert_conversation(self, conv_id, title, messages, provider="", user_id=None):
+        self.upserts.append({"conv_id": conv_id, "user_id": user_id, "messages": messages})
+        self.row = {**self.row, "messages": messages}
+
+
+def test_regenerate_replaces_last_answer(client, monkeypatch) -> None:
+    """A7：带 regenerate=true 时替换最后一条 assistant（不追加问答对），
+    且模型上下文看不到旧答案（否则会复读旧结论）。"""
+    conv = "33333333-3333-3333-3333-333333333331"
+    pg = SeededPg(conv, [
+        {"role": "user", "content": "问旧", "ts": 1},
+        {"role": "assistant", "content": "答旧", "ts": 2, "done": {"trace_id": "old"}},
+    ])
+    chat = FakeChat(tools_script=[text_msg("答新")])
+    patch_service(monkeypatch, chat=chat, pg=pg)
+    events = stream_events(client, {"message": "问旧", "conversation_id": conv,
+                                    "regenerate": True})
+    done = events[-1]
+    assert done["type"] == "done" and done["trace_id"] != "old"
+    items = pg.upserts[-1]["messages"]["items"]
+    assert [m["role"] for m in items] == ["user", "assistant"]  # 不出现第三/四条
+    assert items[0]["content"] == "问旧" and "done" not in items[0]
+    assert items[1]["content"] == "答新"
+    assert items[1]["done"]["trace_id"] == done["trace_id"]
+    # 模型收到的首轮上下文：同一问题只出现一次，旧答案不出现
+    first_round = chat.calls[0]
+    assert sum(1 for m in first_round if m["content"] == "问旧") == 1
+    assert all("答旧" not in (m["content"] or "") for m in first_round)
+
+
+def test_regenerate_requires_conversation_id(client, monkeypatch) -> None:
+    """A7 契约：regenerate 必须带 conversation_id（无会话可替换 → 400/4001）。"""
+    patch_service(monkeypatch, chat=FakeChat(tools_script=[text_msg("x")]))
+    resp = client.post("/api/chat/stream", json={"message": "q", "regenerate": True})
+    assert resp.status_code == 400
+    assert resp.json()["error_code"] == 4001
+
+
+def test_guest_regenerate_replaces_cached_answer(settings_factory, monkeypatch):
+    """游客同样支持重新生成：进程内历史替换最后一条回答，不落库。"""
+    from bidqa.auth.identity import Identity
+
+    ident = Identity("guest", None, "guest", "tg-regen")
+    client2 = _armed_stream_client(settings_factory, monkeypatch, ident)
+    pg = RecordingPg()
+    conv = "11111111-1111-1111-1111-111111111119"
+    history_mod.guest_history.clear()
+    history_mod.guest_history.append(conv, "问1", "答旧")
+    try:
+        patch_service(monkeypatch, chat=FakeChat(tools_script=[text_msg("答新")]), pg=pg)
+        events = stream_events(client2, {"message": "问1", "conversation_id": conv,
+                                        "regenerate": True},
+                               headers={"Authorization": "Bearer tg-regen"})
+        assert events[-1]["type"] == "done"
+        assert history_mod.guest_history.load(conv) == [
+            {"role": "user", "content": "问1"},
+            {"role": "assistant", "content": "答新"}]
+        assert pg.upserts == []  # 游客仍不落库
+    finally:
+        history_mod.guest_history.clear()
 
 
 def test_load_history_projects_binary_only():

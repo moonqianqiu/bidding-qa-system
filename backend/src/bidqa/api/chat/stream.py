@@ -28,7 +28,7 @@ from bidqa.application.chat.online import record_chat_done
 from bidqa.auth.identity import ROLE_GUEST
 from bidqa.config import get_settings
 from bidqa.database.conversations import is_uuid
-from bidqa.errors import EC_NOT_FOUND, EC_SOURCE_DEGRADED, error_body
+from bidqa.errors import EC_NOT_FOUND, EC_SOURCE_DEGRADED, EC_VALIDATION, error_body
 
 router = APIRouter()
 
@@ -53,6 +53,13 @@ def _guard(payload: ChatStreamRequest, request: Request, settings: Any, note) ->
         return JSONResponse(status_code=409,
                             content=error_body(4091, conflict["message"],
                                                detail=conflict["detail"])), None
+
+    # A7 重新生成：就地替换上一轮 assistant，必须有会话可定位
+    if payload.regenerate and not payload.conversation_id:
+        note(400)
+        return JSONResponse(status_code=400,
+                            content=error_body(EC_VALIDATION,
+                                               "重新生成需要 conversation_id")), None
 
     # P1-27（审计）：游客锁默认档——provider 请求参数对游客一律忽略（localStorage
     # 偏好曾绕过 UI 锁直传更贵命名档）。服务端是门禁真源；可用性检查也按有效档。
@@ -117,6 +124,7 @@ def chat_stream(payload: ChatStreamRequest, request: Request,
         is_guest=bool(identity and identity.role == ROLE_GUEST),
         user_id=(identity.user_id if identity else None),
         trace_id=trace_id,
+        regenerate=payload.regenerate,
     )
     t0 = time.perf_counter()
 

@@ -37,6 +37,7 @@ export async function streamChat(
     provider?: string | null; // A12/C8 档位路由（空 = 默认槽位）
     client_msg_id: string;
     lang?: "zh" | "en"; // P1：界面语言 → 回答语言（缺省 zh，后端 Literal 契约）
+    regenerate?: boolean; // A7：就地重跑最后一条回答（必须带 conversation_id）
   },
   handlers: StreamHandlers,
   signal?: AbortSignal,

@@ -168,6 +168,7 @@ export default function Home() {
           streaming={stream.streaming}
           onFeedback={handleFeedback}
           onSend={handleSend}
+          onRegenerate={stream.regenerate}
           healthLabel={
             caps.healthOk === null ? t.healthChecking
               : caps.healthOk ? t.healthOk : t.healthBad

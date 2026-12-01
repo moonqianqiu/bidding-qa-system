@@ -15,3 +15,6 @@ class ChatStreamRequest(BaseModel):
     provider: str | None = Field(default=None, max_length=64)
     client_msg_id: str | None = Field(default=None, max_length=64)
     lang: Literal["zh", "en"] = "zh"  # 界面语言 → 回答语言（P1；旧 payload 缺省 zh 不受影响）
+    # A7 重新生成：就地重跑最后一条回答（替换落库的 assistant item，不新增问答对）。
+    # 必须带 conversation_id；message 必须是该轮原问题（前端从本地消息取回）。
+    regenerate: bool = False

@@ -21,7 +21,7 @@ export function useChatStream(
   provider: string,
   lang: "zh" | "en",
 ) {
-  const { active, updateConvo, patchLastAssistant, refreshList } = sessions;
+  const { active, updateConvo, patchLastAssistant, resetLastAssistant, refreshList } = sessions;
   const [streaming, setStreaming] = useState(false);
   // 图片附件状态在 useImageAttachment（v2.3 双通道）：本 hook 只消费解析产出的 image_refs
 
@@ -80,24 +80,18 @@ export function useChatStream(
     abortRef.current?.abort();
   }, [stopFlusher]);
 
-  const send = useCallback(
-    async (text: string, imageRefs?: string[]) => {
-      if (!active || streaming || inFlightRef.current) return; // P0-6：同步闸门补 state 时窗
-      inFlightRef.current = true;
-      const convoId = active.id;
+  // 流式主循环（send / regenerate 共用）：请求序号、rAF 合帧、事件落位与收尾。
+  // 事件永远写「最后一条助手消息」——两个入口都保证目标就是最后一条。
+  const runStream = useCallback(
+    async (opts: {
+      convoId: string;
+      text: string;
+      clientMsgId: string;
+      imageRefs?: string[];
+      regenerate?: boolean;
+    }) => {
+      const { convoId, text, clientMsgId, imageRefs, regenerate } = opts;
       const requestSeq = ++requestSeqRef.current;
-      const userMsg: ChatMessage = {
-        id: newId(), role: "user", content: text, ts: Date.now(),
-      };
-      const assistantMsg: ChatMessage = {
-        id: newId(), role: "assistant", content: "", ts: Date.now(),
-      };
-      updateConvo(convoId, (c) => ({
-        ...c,
-        title: c.messages.length === 0 ? text.slice(0, 20) : c.title,
-        messages: [...c.messages, userMsg, assistantMsg],
-        updatedAt: Date.now(),
-      }));
       setStreaming(true);
       const guard = makeSeqGuard();
       const controller = new AbortController();
@@ -113,8 +107,9 @@ export function useChatStream(
           web_enabled: webEnabled,
           image_refs: imageRefs,
           provider: provider || null,
-          client_msg_id: userMsg.id,
+          client_msg_id: clientMsgId,
           lang: lang === "en" ? "en" : "zh", // P1：界面语言 → 回答语言
+          regenerate: regenerate || undefined, // A7：就地重跑最后一条回答
         },
         {
           onEvent: (event) => {
@@ -197,13 +192,66 @@ export function useChatStream(
         }
       });
     },
-    [active, streaming, webEnabled, provider, lang,
-     updateConvo, patchLastAssistant, flushPending, startFlusher, stopFlusher, refreshList],
+    [webEnabled, provider, lang, patchLastAssistant, flushPending, startFlusher, stopFlusher, refreshList],
   );
+
+  const send = useCallback(
+    async (text: string, imageRefs?: string[]) => {
+      if (!active || streaming || inFlightRef.current) return; // P0-6：同步闸门补 state 时窗
+      inFlightRef.current = true;
+      const convoId = active.id;
+      const userMsg: ChatMessage = {
+        id: newId(), role: "user", content: text, ts: Date.now(),
+      };
+      const assistantMsg: ChatMessage = {
+        id: newId(), role: "assistant", content: "", ts: Date.now(),
+      };
+      updateConvo(convoId, (c) => ({
+        ...c,
+        title: c.messages.length === 0 ? text.slice(0, 20) : c.title,
+        messages: [...c.messages, userMsg, assistantMsg],
+        updatedAt: Date.now(),
+      }));
+      await runStream({ convoId, text, clientMsgId: userMsg.id, imageRefs });
+    },
+    [active, streaming, updateConvo, runStream],
+  );
+
+  // A7 重新生成：就地重跑最后一条回答（不新增问答对；后端 regenerate 替换落库 assistant）。
+  const regenerate = useCallback(async () => {
+    if (!active || streaming || inFlightRef.current) return;
+    const msgs = active.messages;
+    const last = msgs[msgs.length - 1];
+    if (!last || last.role !== "assistant") return;
+    let question = "";
+    for (let i = msgs.length - 2; i >= 0; i -= 1) {
+      if (msgs[i].role === "user") { question = msgs[i].content; break; }
+    }
+    if (!question) return;
+    inFlightRef.current = true;
+    const convoId = active.id;
+    // 清掉旧答案的全部结构化产物，保留消息 id 以稳定 React key；
+    // 必须用 resetLastAssistant（强重置，已完成消息也要清）——清掉 done 后
+    // 它重新变成「未完成」，后续流式补丁才能继续写入。
+    resetLastAssistant(convoId, (m) => ({
+      ...m,
+      content: "",
+      statusStage: undefined,
+      steps: undefined,
+      sources: undefined,
+      charts: undefined,
+      done: undefined,
+      error: undefined,
+      interrupted: undefined,
+      feedback: null,
+      ts: Date.now(),
+    }));
+    await runStream({ convoId, text: question, clientMsgId: newId(), regenerate: true });
+  }, [active, streaming, resetLastAssistant, runStream]);
 
   const stop = useCallback(() => {
     abortRef.current?.abort(); // 中断保留已流内容（A8）
   }, []);
 
-  return { streaming, send, stop };
+  return { streaming, send, stop, regenerate };
 }

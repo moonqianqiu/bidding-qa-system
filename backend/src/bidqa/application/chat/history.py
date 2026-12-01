@@ -29,6 +29,31 @@ def append_exchange(items: list[dict], question: str, answer: str) -> list[dict]
                     {"role": "assistant", "content": answer}]
 
 
+def strip_last_exchange(items: list[dict]) -> list[dict]:
+    """A7 重新生成：从历史去掉尾部的上一轮问答（当前问题由 loop 重新注入）。
+
+    正常落库尾部是 [user, assistant]；若上次重跑中断只剩 [user]，一并去掉，
+    避免同一问题在模型上下文里紧挨出现两次。"""
+    out = list(items)
+    if out and out[-1].get("role") == "assistant":
+        out.pop()
+    if out and out[-1].get("role") == "user":
+        out.pop()
+    return out
+
+
+def replace_last_answer(items: list[dict], question: str, answer: str) -> list[dict]:
+    """A7 重新生成：就地替换最后一条 assistant，不新增问答对（落库唯一实现）。"""
+    out = list(items)
+    if out and out[-1].get("role") == "assistant":
+        out.pop()
+    if out and out[-1].get("role") == "user":
+        out.append({"role": "assistant", "content": answer})
+    else:  # 历史不完整（空会话/尾部异常）→ 退回正常追加，保证可回放
+        out = append_exchange(out, question, answer)
+    return out
+
+
 def title_of(row: dict | None, question: str) -> str:
     """会话标题：已有标题优先，否则取问题前 30 字（唯一实现）。"""
     return (row or {}).get("title") or question[:30]
@@ -65,11 +90,13 @@ def load_history(store: Any, conversation_id: str | None,
 def persist_result(store: Any, conversation_id: str | None, question: str,
                    result: LoopResult, provider: str, prior_summary: str,
                    user_id: str | None = None,
-                   done: dict | None = None) -> str:
+                   done: dict | None = None,
+                   replace_last: bool = False) -> str:
     """会话落库（messages JSONB 内含 schema_v）；失败不抛（能力型）。
     user_id=归属（docs/01 §3.1 会话隔离）：机器主 token/legacy 为 None（机器域）。
     done=收尾结构（build_done 产物，v2）：随最后一条 assistant item 落库，
-    刷新后前端可回放来源/工具/图表；None 保持 v1 二元形态（旧调用方兼容）。"""
+    刷新后前端可回放来源/工具/图表；None 保持 v1 二元形态（旧调用方兼容）。
+    replace_last=A7 重新生成：就地替换上一条 assistant（不追加重复问答对）。"""
     if not store:
         return conversation_id or ""
     # WP3：persist span（items 数/has_conversation/schema_v 白名单元数据；问答原文不入）
@@ -81,7 +108,10 @@ def persist_result(store: Any, conversation_id: str | None, question: str,
             row = store.get_conversation(conv_id)
             items = (row.get("messages") or {}).get("items", []) if row else []
             title = title_of(row, question)
-            items = append_exchange(items, question, result.answer)[-200:]
+            if replace_last:
+                items = replace_last_answer(items, question, result.answer)[-200:]
+            else:
+                items = append_exchange(items, question, result.answer)[-200:]
             if done is not None and items and items[-1].get("role") == "assistant":
                 items[-1] = {**items[-1], "done": done, "ts": int(time.time() * 1000)}
             store.upsert_conversation(
@@ -172,6 +202,17 @@ class GuestHistory:
                 for key in sorted(self._data, key=lambda k: self._data[k][0])[
                         :self.MAX_CONVERSATIONS // 2]:
                     self._data.pop(key, None)
+
+    def replace_last_answer(self, conv_id: str | None, question: str, answer: str) -> None:
+        """A7 重新生成：替换游客内存历史最后一条回答（不追加重复问答对）。"""
+        if not conv_id:
+            return
+        with self._lock:
+            entry = self._data.get(conv_id)
+            if entry is None:
+                return
+            items = replace_last_answer(entry[1], question, answer)[-HISTORY_TURNS:]
+            self._data[conv_id] = (time.monotonic(), items)
 
     def clear(self) -> None:
         with self._lock:

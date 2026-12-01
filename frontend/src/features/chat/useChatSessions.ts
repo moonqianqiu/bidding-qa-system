@@ -52,6 +52,22 @@ function patchLastAssistantIn(
   return { ...c, messages, updatedAt: Date.now() };
 }
 
+/** A7 重新生成：强制重置最后一条助手消息（已完成的也要清）。
+ * 清掉 done/error 后它重新变成「未完成」，后续流式补丁才能继续写入。 */
+function resetLastAssistantIn(
+  c: Conversation,
+  patch: (m: ChatMessage) => ChatMessage,
+): Conversation {
+  const messages = [...c.messages];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === "assistant") {
+      messages[i] = patch(messages[i]);
+      break;
+    }
+  }
+  return { ...c, messages, updatedAt: Date.now() };
+}
+
 function newConversation(): Conversation {
   return {
     id: newId(),
@@ -167,6 +183,13 @@ export function useChatSessions(authUser: AuthUser | null) {
     [updateConvo],
   );
 
+  const resetLastAssistant = useCallback(
+    (convoId: string, patch: (m: ChatMessage) => ChatMessage) => {
+      updateConvo(convoId, (c) => resetLastAssistantIn(c, patch));
+    },
+    [updateConvo],
+  );
+
   const newChat = useCallback(() => {
     const c = newConversation();
     setConvos((prev) => [c, ...prev]); // 服务端落库发生在首轮 done（_persist）
@@ -249,7 +272,7 @@ export function useChatSessions(authUser: AuthUser | null) {
     convos, active, activeId, filteredConvos, searchText, setSearchText,
     renamingId, setRenamingId, renameText, setRenameText,
     selecting, setSelecting, selectedIds,
-    refreshList, openConversation, updateConvo, patchLastAssistant,
+    refreshList, openConversation, updateConvo, patchLastAssistant, resetLastAssistant,
     newChat, removeChat, commitRename, toggleSelect, selectAllVisible, exitSelect,
     doBatchRemove,
   };

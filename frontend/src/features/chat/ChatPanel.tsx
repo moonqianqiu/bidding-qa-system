@@ -13,11 +13,12 @@ interface Props {
   streaming: boolean;
   onFeedback: (m: ChatMessage, rating: "up" | "down") => void;
   onSend?: (text: string) => void;
+  onRegenerate?: () => void; // A7：仅最后一条回答可重跑
   healthLabel?: string;
   healthOk?: boolean | null;
 }
 
-export default function ChatPanel({ messages, streaming, onFeedback, onSend, healthLabel, healthOk }: Props) {
+export default function ChatPanel({ messages, streaming, onFeedback, onSend, onRegenerate, healthLabel, healthOk }: Props) {
   const { t } = useI18n();
   const bottomRef = useRef<HTMLDivElement>(null);
   // 实时步骤增长时也跟随滚动（否则边跑边长的时间线会跑出视口）
@@ -76,8 +77,17 @@ export default function ChatPanel({ messages, streaming, onFeedback, onSend, hea
             )}
           </div>
         )}
-        {messages.map((m) => (
-          <MessageItem key={m.id} message={m} onFeedback={onFeedback} />
+        {messages.map((m, i) => (
+          <MessageItem
+            key={m.id}
+            message={m}
+            onFeedback={onFeedback}
+            onRegenerate={
+              onRegenerate && !streaming && i === messages.length - 1 && m.role === "assistant"
+                ? onRegenerate
+                : undefined
+            }
+          />
         ))}
         <div ref={bottomRef} />
       </div>

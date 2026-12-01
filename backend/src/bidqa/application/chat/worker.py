@@ -17,7 +17,7 @@ from bidqa.agent.assembly import build_done, build_registry
 from bidqa.agent.loop import AgentLoop, LoopResult
 from bidqa.application.chat.degrade import direct_rag_answer
 from bidqa.application.chat.history import (
-    defer_compress, guest_history, load_history, persist_result,
+    defer_compress, guest_history, load_history, persist_result, strip_last_exchange,
 )
 from bidqa.application.image.refs import image_context_block
 from bidqa.clients.chat_factory import build_chat_for
@@ -48,6 +48,7 @@ class ChatJob:
     is_guest: bool = False    # guest=不落库、历史走进程内缓存（docs/01 §3.1）
     user_id: str | None = None  # 落库归属；None=机器域（机器主 token/legacy）
     trace_id: str = ""        # 落库收尾结构携带（与 SSE done 同 id，便于对账）
+    regenerate: bool = False  # A7：就地重跑上一轮回答（历史去尾部问答、落库替换 assistant）
 
 
 @dataclass
@@ -124,7 +125,11 @@ def _persist_degrade(job: ChatJob, result: LoopResult, t0: float) -> None:
     持久化失败不抛（能力型）——降级回答已投递，落库尽力而为。"""
     try:
         if job.is_guest:
-            guest_history.append(job.conversation_id, job.message, result.answer)
+            if job.regenerate:
+                guest_history.replace_last_answer(job.conversation_id, job.message,
+                                                  result.answer)
+            else:
+                guest_history.append(job.conversation_id, job.message, result.answer)
             return
         stored_done = build_done(result, elapsed_ms=int((time.perf_counter() - t0) * 1000),
                                  trace_id=job.trace_id, provider=job.provider or "")
@@ -132,7 +137,8 @@ def _persist_degrade(job: ChatJob, result: LoopResult, t0: float) -> None:
         _, _, prior_summary = load_history(store, job.conversation_id)  # P2-31：降级落库保留原滚动摘要（原硬编码 "" 会抹掉 C7 摘要）
         persist_result(store, job.conversation_id, job.message,
                        result, job.provider or "", prior_summary,
-                       user_id=job.user_id, done=stored_done)
+                       user_id=job.user_id, done=stored_done,
+                       replace_last=job.regenerate)
     except Exception as exc:
         logger.warning("降级回答落库失败 conv=%s: %s: %s",
                        (job.conversation_id or "")[:8], type(exc).__name__, str(exc)[:160])
@@ -158,6 +164,10 @@ def _run_main(job: ChatJob, emit: EventFn) -> JobOutcome:
         viewer = (job.user_id, False) if job.user_id else None
         conv_id, history, prior_summary = load_history(store, job.conversation_id,
                                                        viewer=viewer)
+    if job.regenerate:
+        # A7：上一轮问答已在历史尾部，去掉后由 loop 重新注入当前问题；
+        # 否则模型会看到「同一问题 → 旧答案」紧挨着新问题，倾向复读旧结论。
+        history = strip_last_exchange(history)
     loop = AgentLoop(chat, registry, shared_runner(), temperature=0.3)
     # 图片上下文只进模型、不落库（描述是 TTL 10min 的易逝旁路；会话存原始问题）
     question = job.message
@@ -175,7 +185,10 @@ def _run_main(job: ChatJob, emit: EventFn) -> JobOutcome:
         reflect_enabled=job.reflect_enabled,
     )
     if job.is_guest:
-        guest_history.append(conv_id, job.message, result.answer)
+        if job.regenerate:
+            guest_history.replace_last_answer(conv_id, job.message, result.answer)
+        else:
+            guest_history.append(conv_id, job.message, result.answer)
         result.conversation_id = conv_id
         return JobOutcome(result=result)
     # 落库收尾结构与 SSE done 同一 build_done 产物（刷新后可回放来源/工具/图表）；
@@ -184,7 +197,8 @@ def _run_main(job: ChatJob, emit: EventFn) -> JobOutcome:
                              trace_id=job.trace_id, provider=job.provider or "")
     saved_id = persist_result(store, conv_id or job.conversation_id, job.message,
                               result, job.provider or "", prior_summary,
-                              user_id=job.user_id, done=stored_done)
+                              user_id=job.user_id, done=stored_done,
+                              replace_last=job.regenerate)
     # C7 压缩延后：调用方在收尾事件投递之后执行（保持原时序，不阻塞 done）
     return JobOutcome(result=result,
                       compress=defer_compress(store, saved_id, chat, job.message,
