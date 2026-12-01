@@ -1,4 +1,8 @@
-"""Tavily 联网搜索客户端（docs/02 D4）；Exa 同构客户端见 exa.py（REST 直调，经 WEB_SEARCH_PROVIDERS 名册启用）。"""
+"""Tavily 联网搜索客户端（docs/02 D4）；Exa 同构客户端见 exa.py（REST 直调，经 WEB_SEARCH_PROVIDERS 名册启用）。
+
+`api_key=FREE_KEY` → 官方免 key 模式：请求头 `X-Tavily-Access-Mode: keyless`、body 不带
+`api_key`；返回结构与正式 key 完全一致，解析代码共用。免 key 有独立限流（429 不重试）。
+"""
 
 from __future__ import annotations
 
@@ -9,6 +13,7 @@ from typing import Any
 import httpx
 
 from bidqa.clients.siliconflow import _post_with_retry
+from bidqa.config import FREE_KEY
 
 TAVILY_URL = "https://api.tavily.com/search"
 
@@ -46,17 +51,20 @@ def web_cache() -> WebCache:
 
 
 class TavilyClient:
+    """Tavily REST：真实 key 走请求体；FREE_KEY 走免 key 模式（只加请求头，不带 key）。"""
+
     def __init__(self, api_key: str, timeout: float = 30.0):
         self.api_key = api_key
-        self._client = httpx.Client(timeout=timeout, trust_env=False)
+        self._keyless = api_key.strip().upper() == FREE_KEY
+        headers = {"X-Tavily-Access-Mode": "keyless"} if self._keyless else {}
+        self._client = httpx.Client(timeout=timeout, trust_env=False, headers=headers)
 
     def search(self, query: str, depth: str = "basic", max_results: int = 5) -> list[dict]:
-        data = _post_with_retry(
-            self._client, TAVILY_URL,
-            {"api_key": self.api_key, "query": query, "search_depth": depth,
-             "max_results": max_results},
-            source="web_search",
-        )
+        payload: dict[str, Any] = {"query": query, "search_depth": depth,
+                                   "max_results": max_results}
+        if not self._keyless:  # 免 key 模式不传 api_key（与官方头二选一）
+            payload["api_key"] = self.api_key
+        data = _post_with_retry(self._client, TAVILY_URL, payload, source="web_search")
         return [
             {"title": r.get("title", ""), "url": r.get("url", ""),
              "content": (r.get("content") or "")[:500]}
