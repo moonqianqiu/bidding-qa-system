@@ -18,6 +18,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger("bidqa.config")
 
+FREE_KEY = "FREE_KEY"  # 免凭据哨兵值：MinerU Agent / Tavily keyless / Exa MCP keyless 共用
+CHAT_FILE_MAX_TOTAL = 3  # 聊天附件固定口径：图片 + 文件合计上限（health 下发前端）
+
 
 class ConfigError(RuntimeError):
     """核心配置缺失/非法（启动失败）。"""
@@ -43,6 +46,12 @@ class Settings(BaseSettings):
     # ── 能力槽位（缺失=对应能力降级，启动成功）──
     CHAT_PROFILES: str = ""  # 主槽位可选多组命名 profile（逗号分隔），配套 CHAT_<name>_* 三件套
     CHAT_MAX_TOKENS: int | None = None  # 主槽位输出预算；留空=不传（用上游默认）
+    # 聊天附件（F2 临时上下文；不落库、不嵌入）
+    CHAT_FILE_MAX_MB: int = 5  # 单文件体积上限
+    CHAT_FILE_MAX_PAGES: int = 10  # 单文件页数上限（超出须显式给页范围）
+    CHAT_FILE_MAX_CHARS: int = 10_000  # 注入 prompt 的字符上限（超出在页/行边界显式截断）
+    CHAT_FILE_OCR_MAX_PAGES: int = 3  # 聊天场景扫描页 OCR 上限（超出页记 ocr_skipped）
+    CHAT_FILE_PARSE_TIMEOUT_SECONDS: int = 60  # 单文件解析总超时（含 OCR）
     VISION_BASE_URL: str = ""
     VISION_API_KEY: str = ""
     VISION_MODEL: str = ""
@@ -66,10 +75,11 @@ class Settings(BaseSettings):
     POSTGRES_DB: str = "bidqa"
     POSTGRES_USER: str = "postgres"
     POSTGRES_PASSWORD: str = ""
-    TAVILY_API_KEY: str = ""
-    EXA_API_KEY: str = ""
+    TAVILY_API_KEY: str = ""  # 真实 key=REST；字面量 FREE_KEY=免 key（X-Tavily-Access-Mode: keyless）
+    EXA_API_KEY: str = ""  # 真实 key=REST；字面量 FREE_KEY=免 key 官方 MCP（mcp.exa.ai）
     WEB_SEARCH_PROVIDERS: str = ""  # 联网供应商名册（逗号分隔 tavily/exa）；留空=联网关闭，前端不显示联网按钮
-    MINERU_API_KEY: str = ""  # 缺失=PDF 走 pdfplumber 本地兜底
+    MINERU_API_KEY: str = ""  # 真实 token=MinerU 精准解析；字面量 FREE_KEY=免 token Agent 轻量解析（≤10MB/≤20页）；留空=本地
+    PDF_OCR_MAX_PAGES: int = 100  # 单文档空页 OCR 上限（0=关闭）；超限页记 ocr_skipped
     API_AUTH_TOKEN: str = ""  # 留空=单机开发模式放行
     API_CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
     ONLINE_EVAL_ENABLED: bool = False
@@ -188,6 +198,7 @@ class Settings(BaseSettings):
         """D4/D5 联网供应商名册：WEB_SEARCH_PROVIDERS 逗号切分，仅收 tavily/exa。
 
         名册内还须对应 key 已配才保留（列名缺 key=该供应商跳过）——配置序即检索合并序。
+        字面量 FREE_KEY 视为「已配置」的免凭据模式（Tavily keyless / Exa MCP）。
         """
         keys = {"tavily": self.TAVILY_API_KEY, "exa": self.EXA_API_KEY}
         return [p for p in (x.strip().lower() for x in self.WEB_SEARCH_PROVIDERS.split(","))

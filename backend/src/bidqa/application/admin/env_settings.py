@@ -49,6 +49,11 @@ _FIELDS: tuple[Field, ...] = (
     Field("CHAT_MODEL", "chat", "str"),
     Field("CHAT_LABEL", "chat", "str"),
     Field("CHAT_MAX_TOKENS", "chat", "int", optional=True),
+    Field("CHAT_FILE_MAX_MB", "chat", "int"),
+    Field("CHAT_FILE_MAX_PAGES", "chat", "int"),
+    Field("CHAT_FILE_MAX_CHARS", "chat", "int"),
+    Field("CHAT_FILE_OCR_MAX_PAGES", "chat", "int"),
+    Field("CHAT_FILE_PARSE_TIMEOUT_SECONDS", "chat", "int"),
     Field("CHAT_PROFILES", "chat", "str"),
     # 视觉 / OCR
     Field("VISION_BASE_URL", "vision", "str"),
@@ -106,6 +111,7 @@ _FIELDS: tuple[Field, ...] = (
     # 数据入库 Web（admin-only）
     Field("INGEST_WEB_ENABLED", "ingest", "bool"),
     Field("INGEST_MAX_UPLOAD_MB", "ingest", "int"),
+    Field("PDF_OCR_MAX_PAGES", "ingest", "int"),
 )
 
 _KEY_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
