@@ -122,8 +122,12 @@ body {
   background: transparent;
 }
 
+/* 文本选中高亮：要同时在「浅色面板」和「紫色用户气泡」上清晰可见。
+   原来用 --c-ring（半透明靛蓝），在紫色气泡上几乎同色 → 看不出来选了什么。
+   改暖色实底 + 深色字：白底清晰、紫底上也一目了然。 */
 ::selection {
-  background: var(--c-ring);
+  background: #fcd34d; /* amber-300 */
+  color: #16181d;
 }
 
 /* 焦点环统一（键盘可达性）。 */
