@@ -212,7 +212,11 @@ class Settings(BaseSettings):
 
         def lookup(suffix: str) -> str:
             name = f"CHAT_{suffix}"
-            return os.environ.get(name) or file_vals.get(name) or ""
+            # 真实环境变量显式设置时优先（含空串）——空串=显式停用该件，
+            # 不得再回落到 .env，否则「进程环境 > .env」的优先级会被空值绕过。
+            if name in os.environ:
+                return os.environ[name]
+            return file_vals.get(name) or ""
 
         out: dict[str, dict[str, str]] = {}
         for name in names:

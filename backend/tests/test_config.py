@@ -126,7 +126,9 @@ def test_has_chat_slot_or_profile(monkeypatch):
     monkeypatch.setenv("CHAT_FAST_MODEL", "m")
     assert Settings(_env_file=None).has_chat  # 命名档齐备
     monkeypatch.setenv("CHAT_FAST_MODEL", "")
-    assert not Settings(_env_file=None).has_chat  # 档位缺件跳过 → 回落未配置
+    # 显式空环境变量压过 .env（本机 .env 可能真配了该档）→ 缺件跳过 → 回落未配置
+    assert Settings(_env_file=None).chat_profiles() == {}
+    assert not Settings(_env_file=None).has_chat
 
 
 def test_users_system_config_defaults():
