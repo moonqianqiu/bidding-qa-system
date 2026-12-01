@@ -41,7 +41,8 @@ def _run(monkeypatch, embedding, capsys, collection: str) -> str:
     repo = QdrantRepo(url=":memory:", collection=collection)
     repo.ensure_collection()
     monkeypatch.setattr("bidqa.ingest.pdf_parse.parse_pdf",
-                        lambda path, api_key=None: {"markdown": _MD, "engine": "pdfplumber"})
+                        lambda path, api_key=None, **kwargs: {"markdown": _MD,
+                                                             "engine": "pdfplumber"})
     monkeypatch.setattr("bidqa.database.factory.build_repo", lambda: repo)
     monkeypatch.setattr("bidqa.rag.factory.build_embedding", lambda: embedding)
     try:

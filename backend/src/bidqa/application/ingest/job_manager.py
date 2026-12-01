@@ -351,6 +351,7 @@ def _execute_job(job: dict[str, Any],
         return result
 
     if job["kind"] == "pdf":
+        from bidqa.application.image.ocr import build_page_ocr
         from bidqa.config import get_settings
         from bidqa.database.qdrant import Chunk
         from bidqa.ingest.enhance_split import (enhance_blocks, estimate_cost,
@@ -361,7 +362,11 @@ def _execute_job(job: dict[str, Any],
         if str(upload).lower().endswith(".txt"):
             doc = parse_txt(upload)              # .txt 直入（零外部调用）
         else:
-            doc = parse_pdf(upload, api_key=(get_settings().MINERU_API_KEY or None))
+            settings = get_settings()
+            # 本地通道的空页 OCR：复用 OCR 槽位（未配置=None，不 OCR）
+            doc = parse_pdf(upload, api_key=(settings.MINERU_API_KEY or None),
+                            ocr_page=build_page_ocr(),
+                            max_ocr_pages=settings.PDF_OCR_MAX_PAGES)
         progress(0, 0, "split")
         blocks = split_markdown(doc["markdown"])
         summarize = bool(params.get("summarize"))   # F3 上下文摘要（LLM，付费）
@@ -374,7 +379,11 @@ def _execute_job(job: dict[str, Any],
         if job["dry_run"]:
             return {"dry_run": True, "chunks": len(blocks), "engine": doc.get("engine"),
                     "degraded": doc.get("degraded", ""), "summarize": summarize,
-                    "estimate": estimate, "sample": [b.text[:60] for b in blocks[:5]]}
+                    "estimate": estimate,
+                    "ocr_pages": len(doc.get("ocr_pages") or []),
+                    "ocr_failed_pages": len(doc.get("ocr_failed_pages") or []),
+                    "empty_pages": len(doc.get("empty_pages") or []),
+                    "sample": [b.text[:60] for b in blocks[:5]]}
         if summarize:
             if not bool(params.get("accept_estimate")):
                 raise RuntimeError(
@@ -412,6 +421,9 @@ def _execute_job(job: dict[str, Any],
                 "sparse_written": report.sparse_written,
                 "collection_count": repo.count(), "chunks": len(chunks),
                 "engine": doc.get("engine"), "degraded": doc.get("degraded", ""),
+                "ocr_pages": len(doc.get("ocr_pages") or []),
+                "ocr_failed_pages": len(doc.get("ocr_failed_pages") or []),
+                "empty_pages": len(doc.get("empty_pages") or []),
                 "summarize": summarize, "estimate": estimate}
 
     if job["kind"] == "knowledge":

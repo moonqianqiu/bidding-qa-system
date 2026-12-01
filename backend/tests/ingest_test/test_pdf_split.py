@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import json
 import re
+import types
 
+import httpx
 import pytest
+import respx
+from PIL import Image
 
 from bidqa.ingest.enhance_split import (
     Block,
@@ -15,7 +19,14 @@ from bidqa.ingest.enhance_split import (
     split_text,
     to_ingest_blocks,
 )
-from bidqa.ingest.pdf_parse import parse_pdf, split_pages
+from bidqa.ingest.pdf_parse import (
+    _agent_gate,
+    _local_parse,
+    _mineru_agent_parse,
+    _pdfplumber_parse,
+    parse_pdf,
+    split_pages,
+)
 
 
 # ── 最小合法 PDF 构造器（含 xref，pdfminer 可解析）──
@@ -67,6 +78,229 @@ def test_split_pages_contract() -> None:
     md = "<!-- page:1 -->\n第一页内容\n\n<!-- page:2 -->\n第二页内容"
     assert split_pages(md) == [(1, "第一页内容"), (2, "第二页内容")]
     assert split_pages("无标记文本") == []  # 无标记=无契约页（MinerU 兜底由 parse 层补）
+
+
+# ── F2 三通道分派：FREE_KEY Agent / 本地空页 OCR / 零文本拒收 ──
+_AGENT_BASE = "https://mineru.net/api/v1/agent/parse"
+
+
+def test_free_key_routes_agent(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "doc.pdf"
+    path.write_bytes(_build_pdf("text"))
+    monkeypatch.setattr("bidqa.ingest.pdf_parse._agent_gate", lambda p: (True, "", False))
+    seen = {}
+
+    def fake_agent(p, *, is_ocr=False, **kwargs):
+        seen["is_ocr"] = is_ocr
+        return {"markdown": "<!-- page:1 -->\n# 标题", "engine": "mineru-agent"}
+
+    monkeypatch.setattr("bidqa.ingest.pdf_parse._mineru_agent_parse", fake_agent)
+    out = parse_pdf(str(path), api_key="FREE_KEY")
+    assert out["engine"] == "mineru-agent" and seen["is_ocr"] is False
+
+
+def test_free_key_agent_failure_degrades_local(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "doc.pdf"
+    path.write_bytes(_build_pdf("fallback text"))
+    monkeypatch.setattr("bidqa.ingest.pdf_parse._agent_gate", lambda p: (True, "", True))
+    monkeypatch.setattr("bidqa.ingest.pdf_parse._mineru_agent_parse",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("Agent 429")))
+    out = parse_pdf(str(path), api_key="free_key")  # 频哨兵大小写不敏感
+    assert out["engine"] == "pdfplumber"
+    assert out["degraded"].startswith("mineru_agent_fallback: Agent 429")
+
+
+def test_free_key_limits_skip_agent(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "doc.pdf"
+    path.write_bytes(_build_pdf("text"))
+    monkeypatch.setattr("bidqa.ingest.pdf_parse._agent_gate", lambda p: (False, "pages 30 > 20", False))
+
+    def boom(*a, **k):
+        raise AssertionError("超限不得提交 Agent")
+
+    monkeypatch.setattr("bidqa.ingest.pdf_parse._mineru_agent_parse", boom)
+    out = parse_pdf(str(path), api_key="FREE_KEY")
+    assert out["engine"] == "pdfplumber"
+    assert "mineru_agent_skipped: pages 30 > 20" in out["degraded"]
+
+
+def test_agent_empty_markdown_degrades_local(tmp_path, monkeypatch) -> None:
+    """云端返回空正文 = 不可用：回退本地，而不是成功 0 块。"""
+    path = tmp_path / "doc.pdf"
+    path.write_bytes(_build_pdf("本地正文"))
+    monkeypatch.setattr("bidqa.ingest.pdf_parse._agent_gate", lambda p: (True, "", False))
+    monkeypatch.setattr("bidqa.ingest.pdf_parse._mineru_agent_parse",
+                        lambda *a, **k: {"markdown": "<!-- page:1 -->\n", "engine": "mineru-agent"})
+    out = parse_pdf(str(path), api_key="FREE_KEY")
+    assert out["engine"] == "pdfplumber"
+    assert "无可提取文本" in out["degraded"]
+
+
+def test_mineru_empty_markdown_degrades_local(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "doc.pdf"
+    path.write_bytes(_build_pdf("本地正文"))
+    monkeypatch.setattr("bidqa.ingest.pdf_parse._mineru_parse",
+                        lambda *a, **k: {"markdown": "<!-- page:1 -->\n", "engine": "mineru"})
+    out = parse_pdf(str(path), api_key="sk-real")
+    assert out["engine"] == "pdfplumber"
+    assert out["degraded"].startswith("mineru_fallback")
+
+
+def test_agent_gate_page_limit(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "doc.pdf"
+    path.write_bytes(b"%PDF")
+    pages = [_FakePage("x") for _ in range(21)]
+    monkeypatch.setattr("bidqa.ingest.pdf_parse.pdfplumber.open", lambda p: _FakePDF(pages))
+    eligible, reason, _ = _agent_gate(str(path))
+    assert not eligible and reason == "pages 21 > 20"
+
+
+def test_agent_gate_size_limit(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "doc.pdf"
+    path.write_bytes(b"%PDF")
+    monkeypatch.setattr("bidqa.ingest.pdf_parse.os.path.getsize", lambda p: 11 * 1024 * 1024)
+    eligible, reason, _ = _agent_gate(str(path))
+    assert not eligible and reason.startswith("size ")
+
+
+@respx.mock
+def test_agent_protocol_polls_and_downloads(tmp_path) -> None:
+    path = tmp_path / "doc.pdf"
+    path.write_bytes(b"fake")
+    respx.post(f"{_AGENT_BASE}/file").mock(return_value=httpx.Response(200, json={
+        "code": 0, "data": {"task_id": "t1", "file_url": "https://oss.example/u"}}))
+    respx.put("https://oss.example/u").mock(return_value=httpx.Response(200))
+    polls = iter([{"code": 0, "data": {"state": "running"}},
+                  {"code": 0, "data": {"state": "done",
+                                       "markdown_url": "https://cdn.example/full.md"}}])
+    respx.get(f"{_AGENT_BASE}/t1").mock(
+        side_effect=lambda req: httpx.Response(200, json=next(polls)))
+    respx.get("https://cdn.example/full.md").mock(
+        return_value=httpx.Response(200, text="# 文档正文"))
+    out = _mineru_agent_parse(str(path), poll_interval=0.0)
+    assert out["engine"] == "mineru-agent"
+    assert out["markdown"].startswith("<!-- page:1 -->")  # 整档补页码标记
+    assert "# 文档正文" in out["markdown"]
+
+
+@respx.mock
+def test_agent_error_code_surfaces(tmp_path) -> None:
+    path = tmp_path / "doc.pdf"
+    path.write_bytes(b"fake")
+    respx.post(f"{_AGENT_BASE}/file").mock(return_value=httpx.Response(
+        200, json={"code": -30003, "msg": "page limit"}))
+    with pytest.raises(RuntimeError, match="code=-30003"):
+        _mineru_agent_parse(str(path))
+
+
+class _FakePage:
+    def __init__(self, text: str = "", ink: bool = True) -> None:
+        self._text, self._img = text, _page_image(ink)
+
+    def extract_text(self) -> str:
+        return self._text
+
+    def extract_tables(self) -> list:
+        return []
+
+    def to_image(self, resolution: float = 72):
+        return types.SimpleNamespace(original=self._img)
+
+
+class _FakePDF:
+    def __init__(self, pages: list[_FakePage]) -> None:
+        self.pages = pages
+
+    def __enter__(self) -> _FakePDF:
+        return self
+
+    def __exit__(self, *exc) -> bool:
+        return False
+
+
+def _page_image(ink: bool) -> Image.Image:
+    img = Image.new("RGB", (120, 120), "white")
+    if ink:  # 40×40 黑块 ≈ 11% 非白，超过 0.2% 空白判定阈值
+        for x in range(10, 50):
+            for y in range(10, 50):
+                img.putpixel((x, y), (0, 0, 0))
+    return img
+
+
+def _patch_pdf(monkeypatch, pages: list[_FakePage]) -> None:
+    monkeypatch.setattr("bidqa.ingest.pdf_parse.pdfplumber.open",
+                        lambda _p: _FakePDF(pages))
+
+
+def test_local_parse_ocr_empty_page(monkeypatch) -> None:
+    _patch_pdf(monkeypatch, [_FakePage(""), _FakePage("第二页正文")])
+    calls: list[bytes] = []
+    out = _pdfplumber_parse("x.pdf", ocr_page=lambda b: calls.append(b) or "扫描页文字")
+    assert out["engine"] == "pdfplumber+ocr"
+    assert out["ocr_pages"] == [1]
+    assert "<!-- page:1 -->" in out["markdown"] and "扫描页文字" in out["markdown"]
+    assert calls and calls[0].startswith(b"\xff\xd8")  # 渲染结果是 JPEG
+
+
+def test_blank_page_skipped_without_ocr(monkeypatch) -> None:
+    _patch_pdf(monkeypatch, [_FakePage("正文"), _FakePage("", ink=False)])
+
+    def boom(_b):
+        raise AssertionError("空白页不得调用 OCR")
+
+    out = _pdfplumber_parse("x.pdf", ocr_page=boom)
+    assert out["blank_pages"] == [2] and out["ocr_pages"] == []
+    assert out["engine"] == "pdfplumber"
+
+
+def test_ocr_page_cap_records_skipped(monkeypatch) -> None:
+    _patch_pdf(monkeypatch, [_FakePage("正文"), _FakePage(""), _FakePage("")])
+    out = _pdfplumber_parse("x.pdf", ocr_page=lambda b: "OCR 文本", max_ocr_pages=1)
+    assert out["ocr_pages"] == [2] and out["ocr_skipped_pages"] == [3]
+
+
+def test_ocr_failure_honest_and_degraded(monkeypatch) -> None:
+    _patch_pdf(monkeypatch, [_FakePage(""), _FakePage("正文")])
+
+    def boom(_b):
+        raise RuntimeError("429")
+
+    out = _local_parse("x.pdf", boom, 100, 200)
+    assert out["ocr_failed_pages"] == [1]
+    assert out["engine"] == "pdfplumber"  # 没拿到 OCR 文本就不冒充
+    assert "ocr_failed: pages [1]" in out["degraded"]
+
+
+def test_zero_text_pdf_rejected(tmp_path) -> None:
+    path = tmp_path / "blank.pdf"
+    path.write_bytes(_build_pdf(""))
+    with pytest.raises(RuntimeError, match="无可提取文本"):
+        parse_pdf(str(path))
+
+
+def test_build_page_ocr_none_without_slot(monkeypatch) -> None:
+    import bidqa.application.image.ocr as ocr_mod
+
+    monkeypatch.setattr(ocr_mod, "build_ocr", lambda: None)
+    assert ocr_mod.build_page_ocr() is None
+
+
+def test_build_page_ocr_jpeg_and_markdown_prompt(monkeypatch) -> None:
+    import bidqa.application.image.ocr as ocr_mod
+
+    seen: dict = {}
+
+    class FakeClient:
+        def chat(self, messages, temperature=0.3):
+            seen["messages"], seen["temperature"] = messages, temperature
+            return "# 标题\n表内容"
+
+    monkeypatch.setattr(ocr_mod, "build_ocr", lambda: FakeClient())
+    fn = ocr_mod.build_page_ocr()
+    assert fn(b"\xff\xd8jpeg") == "# 标题\n表内容"
+    image_url = seen["messages"][-1]["content"][-1]["image_url"]["url"]
+    assert image_url.startswith("data:image/jpeg;base64,")
+    assert seen["temperature"] == 0.0  # 提取要逐字稳定
 
 
 # ── F3 ──

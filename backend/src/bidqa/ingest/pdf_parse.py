@@ -1,25 +1,43 @@
-"""F2 PDF 解析（docs/02）：MinerU 官方 API（云端，版面/表格/扫描件强）+ pdfplumber 本地兜底。
+"""F2 PDF 解析（docs/02）：三条通道按配置分派，统一落到 Markdown + 页码标记。
+
+通道（`MINERU_API_KEY` 决定）：
+- 真实 token → MinerU 精准 API（/api/v4，整档，版面/表格/扫描件强）
+- 字面量 `FREE_KEY` → MinerU Agent 轻量 API（/api/v1/agent/parse，免 token，
+  单文件 ≤10MB / ≤20 页；超限不提交，直接走本地）
+- 留空 → 本地 pdfplumber 逐页
+
+任何云端通道失败/超限都回退到本地 pdfplumber（degraded 如实标注）。本地逐页抽取时，
+无文本层的页（扫描页）逐个送 OCR 槽位（`ocr_page` 由调用方注入，见 application/image/ocr）；
+OCR 未配置/失败/超限如实记页号，不伪造文本。整档 0 文本 → 异常（调用方按拒收处理），
+不再静默成功 0 块。
 
 中间格式契约（MinerU→切分→payload.page 的数据契约）：Markdown + 页码标记 `<!-- page:N -->`。
-MinerU 失败/未配置 → pdfplumber 兜底；两者皆败 → 异常（调用方把该文档入「拒收清单」）。
 另有纯文本直入 parse_txt：法规采集产物 cleaned.txt 复用同一契约（NIGHT-019）。
 """
 
 from __future__ import annotations
 
 import io
+import os
 import re
 import time
 import zipfile
+from collections.abc import Callable
 from typing import Any
 
 import httpx
 import pdfplumber
 
+from bidqa.config import FREE_KEY
+
 PAGE_MARK = "<!-- page:{n} -->"
 _PAGE_MARK_RE = re.compile(r"<!--\s*page:(\d+)\s*-->")
 
 _MINERU_BASE = "https://mineru.net/api/v4"
+_MINERU_AGENT_BASE = "https://mineru.net/api/v1/agent/parse"
+AGENT_MAX_BYTES = 10 * 1024 * 1024
+AGENT_MAX_PAGES = 20
+_BLANK_INK_RATIO = 0.002  # 渲染后非白像素占比低于此值 → 视为空白页，不浪费 OCR 调用
 
 
 def page_mark(n: int) -> str:
@@ -37,22 +55,93 @@ def split_pages(markdown: str) -> list[tuple[int, str]]:
     return pages
 
 
-# ── pdfplumber 兜底（纯 CPU 无模型）──
-def _pdfplumber_parse(path: str) -> dict[str, Any]:
+# ── pdfplumber 本地兜底（纯 CPU 无模型）+ 空页 OCR ──
+def _tables_markdown(page: Any) -> str:
+    rows: list[str] = []
+    for table in page.extract_tables() or []:
+        rows.extend("| " + " | ".join((cell or "").replace("\n", " ")
+                                      for cell in row) + " |" for row in table)
+    return "\n".join(rows)
+
+
+def _ink_ratio(img: Any) -> float:
+    """渲染图非白像素占比（64×64 灰度直方图；纯 CPU，用于跳过空白页）。"""
+    hist = img.convert("L").resize((64, 64)).histogram()
+    return sum(hist[:240]) / 4096.0
+
+
+def _ocr_page_body(page: Any, page_no: int, ocr_page: Callable[[bytes], str],
+                   dpi: int, stats: dict[str, list[int]]) -> str:
+    """空页 → 渲染 JPEG → OCR 槽位；任何一步不成功都留空并记页号。"""
+    try:
+        img = page.to_image(resolution=dpi).original
+    except Exception:
+        stats["ocr_failed_pages"].append(page_no)
+        return ""
+    if _ink_ratio(img) < _BLANK_INK_RATIO:
+        stats["blank_pages"].append(page_no)
+        return ""
+    try:
+        buf = io.BytesIO()
+        img.convert("RGB").save(buf, format="JPEG", quality=85)
+        text = str(ocr_page(buf.getvalue()) or "").strip()
+    except Exception:
+        stats["ocr_failed_pages"].append(page_no)
+        return ""
+    if not text:
+        stats["ocr_failed_pages"].append(page_no)
+        return ""
+    stats["ocr_pages"].append(page_no)
+    return text
+
+
+def _pdfplumber_parse(path: str, *, ocr_page: Callable[[bytes], str] | None = None,
+                      max_ocr_pages: int = 100, dpi: int = 200) -> dict[str, Any]:
+    """逐页抽取；无文本层的页交 OCR。整档无任何正文 → RuntimeError（拒收）。"""
     parts: list[str] = []
+    bodies: list[str] = []
+    stats: dict[str, list[int]] = {"ocr_pages": [], "ocr_failed_pages": [],
+                                   "ocr_skipped_pages": [], "blank_pages": [],
+                                   "empty_pages": []}
+    ocr_budget = max_ocr_pages if (ocr_page is not None and max_ocr_pages > 0) else 0
     with pdfplumber.open(path) as pdf:
         for i, page in enumerate(pdf.pages, start=1):
-            chunks: list[str] = [page.extract_text() or ""]
-            for table in page.extract_tables() or []:
-                rows = ["| " + " | ".join((cell or "").replace("\n", " ")
-                                          for cell in row) + " |" for row in table]
-                chunks.append("\n".join(rows))  # 表格按行保留
-            body = "\n\n".join(c for c in chunks if c.strip())
+            text = (page.extract_text() or "").strip()
+            tables = _tables_markdown(page).strip()
+            body = "\n\n".join(c for c in (text, tables) if c.strip())
+            if not body:  # 无文本层：扫描页 / 空白页
+                stats["empty_pages"].append(i)
+                if ocr_page is None or ocr_budget <= 0:
+                    pass  # 未配置 OCR 或已关闭：如实留空
+                elif len(stats["ocr_pages"]) + len(stats["ocr_failed_pages"]) >= ocr_budget:
+                    stats["ocr_skipped_pages"].append(i)
+                else:
+                    body = _ocr_page_body(page, i, ocr_page, dpi, stats)
+            bodies.append(body)
             parts.append(f"{page_mark(i)}\n{body}")
-    return {"markdown": "\n\n".join(parts), "engine": "pdfplumber"}
+    if not any(b.strip() for b in bodies):
+        raise RuntimeError(f"PDF 无可提取文本（可能为纯扫描件；请配置 OCR 槽位或 MinerU）: {path}")
+    engine = "pdfplumber+ocr" if stats["ocr_pages"] else "pdfplumber"
+    return {"markdown": "\n\n".join(parts), "engine": engine, **stats}
 
 
-# ── MinerU 官方 API（申请上传链接 → PUT → 轮询 → zip 内 full.md）──
+def _local_parse(path: str, ocr_page: Callable[[bytes], str] | None,
+                 max_ocr_pages: int, dpi: int, degraded: str = "") -> dict[str, Any]:
+    """本地通道 + 降级标注合成（云端回退 / OCR 失败 / OCR 超限）。"""
+    result = _pdfplumber_parse(path, ocr_page=ocr_page,
+                               max_ocr_pages=max_ocr_pages, dpi=dpi)
+    notes = [degraded] if degraded else []
+    if result["ocr_failed_pages"]:
+        notes.append(f"ocr_failed: pages {result['ocr_failed_pages']}")
+    if result["ocr_skipped_pages"]:
+        notes.append(f"ocr_skipped: pages {result['ocr_skipped_pages']} "
+                     f"(max_ocr_pages={max_ocr_pages})")
+    if notes:
+        result["degraded"] = "; ".join(notes)
+    return result
+
+
+# ── MinerU 精准 API（申请上传链接 → PUT → 轮询 → zip 内 full.md）──
 def _mineru_parse(path: str, api_key: str, timeout: float = 120.0,
                   poll_interval: float = 3.0) -> dict[str, Any]:
     file_name = path.replace("\\", "/").rsplit("/", 1)[-1]
@@ -100,16 +189,116 @@ def _mineru_parse(path: str, api_key: str, timeout: float = 120.0,
     return {"markdown": markdown, "engine": "mineru"}
 
 
-def parse_pdf(path: str, api_key: str | None = None) -> dict[str, Any]:
-    """入口：MinerU 优先（配置 key 时），失败/未配置 → pdfplumber 兜底（如实记 engine）。"""
-    if api_key:
+# ── MinerU Agent 轻量 API（免 token，单文件 ≤10MB / ≤20 页）──
+def _agent_json(resp: httpx.Response, what: str) -> dict[str, Any]:
+    if resp.status_code != 200:
+        raise RuntimeError(f"MinerU Agent {what}失败: HTTP {resp.status_code}")
+    try:
+        body = resp.json()
+    except ValueError:
+        raise RuntimeError(f"MinerU Agent {what}失败: 响应非 JSON") from None
+    if body.get("code") != 0:
+        raise RuntimeError(f"MinerU Agent {what}失败: code={body.get('code')} "
+                           f"{str(body.get('msg') or '')[:120]}")
+    return body.get("data") or {}
+
+
+def _agent_gate(path: str) -> tuple[bool, str, bool]:
+    """Agent 前置门禁 → (是否可提交, 跳过原因, 是否扫描件[决定 is_ocr])。
+
+    便宜检查在前：先看文件大小，再开 PDF 数页数 + 抽样前 3 页判文本层。
+    数页失败（损坏文件）→ 不提交，回退本地由 pdfplumber 报真实错误。
+    """
+    try:
+        size = os.path.getsize(path)
+    except OSError as exc:
+        return False, f"stat: {exc}", False
+    if size > AGENT_MAX_BYTES:
+        return False, f"size {size}B > {AGENT_MAX_BYTES}B", False
+    try:
+        with pdfplumber.open(path) as pdf:
+            pages = len(pdf.pages)
+            sample = "\n".join((p.extract_text() or "") for p in pdf.pages[:3])
+    except Exception as exc:
+        return False, f"open: {type(exc).__name__}", False
+    if pages > AGENT_MAX_PAGES:
+        return False, f"pages {pages} > {AGENT_MAX_PAGES}", False
+    return True, "", len(sample.strip()) < 20  # 前 3 页几乎无文字 → 按扫描件提 OCR
+
+
+def _mineru_agent_parse(path: str, *, is_ocr: bool = False, timeout: float = 120.0,
+                        poll_interval: float = 3.0) -> dict[str, Any]:
+    file_name = path.replace("\\", "/").rsplit("/", 1)[-1]
+    payload: dict[str, Any] = {"file_name": file_name, "language": "ch",
+                               "enable_table": True, "enable_formula": True}
+    if is_ocr:
+        payload["is_ocr"] = True
+    with httpx.Client(timeout=30.0, trust_env=False) as client:  # 免 token，无 Authorization
+        data = _agent_json(client.post(f"{_MINERU_AGENT_BASE}/file", json=payload), "申请上传链接")
+        task_id, upload_url = data["task_id"], data["file_url"]
+        with open(path, "rb") as f:
+            put = client.put(upload_url, content=f.read())
+        if put.status_code not in (200, 201):
+            raise RuntimeError(f"MinerU Agent 上传失败: HTTP {put.status_code}")
+
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            item = _agent_json(client.get(f"{_MINERU_AGENT_BASE}/{task_id}"), "轮询")
+            state = item.get("state")
+            if state == "done":
+                markdown_url = item.get("markdown_url")
+                if not markdown_url:
+                    raise RuntimeError("MinerU Agent 完成但无 markdown_url")
+                break
+            if state == "failed":
+                raise RuntimeError(f"MinerU Agent 解析失败: {item.get('err_code')} "
+                                   f"{item.get('err_msg')}")
+            time.sleep(poll_interval)
+        else:
+            raise RuntimeError("MinerU Agent 轮询超时")
+
+        md = client.get(markdown_url)
+        if md.status_code != 200:
+            raise RuntimeError(f"MinerU Agent 结果下载失败: HTTP {md.status_code}")
+        markdown = md.text
+    # Agent 输出仅整档 Markdown，无页级信息 → 与精准通道一致补单页标记
+    if not _PAGE_MARK_RE.search(markdown):
+        markdown = f"{page_mark(1)}\n{markdown}"
+    return {"markdown": markdown, "engine": "mineru-agent"}
+
+
+def _ensure_extractable(result: dict[str, Any], path: str) -> dict[str, Any]:
+    """云端通道返回空正文 → 与本地通道同口径拒收（不静默成功 0 块）。"""
+    if not any(text.strip() for _, text in split_pages(result["markdown"])):
+        raise RuntimeError(f"PDF 无可提取文本（可能为纯扫描件；请配置 OCR 槽位或 MinerU）: {path}")
+    return result
+
+
+def parse_pdf(path: str, api_key: str | None = None, *,
+              ocr_page: Callable[[bytes], str] | None = None,
+              max_ocr_pages: int = 100, dpi: int = 200) -> dict[str, Any]:
+    """入口：按 `MINERU_API_KEY` 分派三通道，失败/超限回退本地（如实记 engine/degraded）。
+
+    ocr_page：本地通道的空页 OCR 注入缝（JPEG 字节 → 文本）；None=不做 OCR。
+    """
+    key = (api_key or "").strip()
+    if key and key.upper() != FREE_KEY:
         try:
-            return _mineru_parse(path, api_key)
+            return _ensure_extractable(_mineru_parse(path, key), path)
         except Exception as exc:
-            result = _pdfplumber_parse(path)
-            result["degraded"] = f"mineru_fallback: {exc}"
-            return result
-    return _pdfplumber_parse(path)
+            return _local_parse(path, ocr_page, max_ocr_pages, dpi,
+                                degraded=f"mineru_fallback: {exc}")
+    if key:  # FREE_KEY：Agent 轻量通道，先过大小/页数门禁
+        eligible, reason, is_ocr = _agent_gate(path)
+        if eligible:
+            try:
+                return _ensure_extractable(_mineru_agent_parse(path, is_ocr=is_ocr), path)
+            except Exception as exc:
+                return _local_parse(path, ocr_page, max_ocr_pages, dpi,
+                                    degraded=f"mineru_agent_fallback: {exc}")
+        return _local_parse(path, ocr_page, max_ocr_pages, dpi,
+                            degraded=f"mineru_agent_skipped: {reason}")
+    return _local_parse(path, ocr_page, max_ocr_pages, dpi)
 
 
 # ── 纯文本直入（法规采集产物 cleaned.txt；头部两种变体：横幅行可省）──

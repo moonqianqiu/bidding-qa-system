@@ -72,6 +72,7 @@ def _ingest_knowledge(args) -> int:
 
 
 def _ingest_pdf(args, settings: Any) -> int:
+    from bidqa.application.image.ocr import build_page_ocr
     from bidqa.database.factory import build_repo
     from bidqa.database.qdrant import Chunk
     from bidqa.ingest.embed_store import ingest_chunks
@@ -84,8 +85,10 @@ def _ingest_pdf(args, settings: Any) -> int:
         if args.input.lower().endswith(".txt"):
             doc = parse_txt(args.input)  # 纯文本直入（法规采集产物），零外部调用
         else:
-            # 未配 MINERU_API_KEY → pdfplumber 本地兜底，零外部调用
-            doc = parse_pdf(args.input, api_key=settings.MINERU_API_KEY or None)
+            # 本地通道的空页 OCR：复用 OCR 槽位（未配置=None，不 OCR）
+            doc = parse_pdf(args.input, api_key=settings.MINERU_API_KEY or None,
+                            ocr_page=build_page_ocr(),
+                            max_ocr_pages=settings.PDF_OCR_MAX_PAGES)
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"解析失败：{exc}", file=sys.stderr)
         return 2
@@ -95,7 +98,8 @@ def _ingest_pdf(args, settings: Any) -> int:
         blocks, source_type=args.source_type, title=args.title,
         batch_id=batch_id, url=args.url)]
     degraded = f"，{doc['degraded']}" if doc.get("degraded") else ""
-    print(f"解析：{len(chunks)} 块（engine={doc['engine']}{degraded}）")
+    ocr_note = f"，OCR {len(doc['ocr_pages'])} 页" if doc.get("ocr_pages") else ""
+    print(f"解析：{len(chunks)} 块（engine={doc['engine']}{degraded}{ocr_note}）")
     if args.dry_run:
         print("── dry-run 抽样 5 条 ──")
         for c in chunks[:5]:

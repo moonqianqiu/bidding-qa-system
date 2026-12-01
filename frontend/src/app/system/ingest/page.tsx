@@ -73,6 +73,10 @@ function JobSummary({ job, t, onConfirmEstimate, onApplyMapping }: {
   const chips: string[] = [];
   if (typeof r.rows === "number") chips.push(`${t.ingestRows}: ${r.rows}`);
   if (typeof r.chunks === "number") chips.push(`${t.ingestChunks}: ${r.chunks}`);
+  if (typeof r.ocr_pages === "number" && r.ocr_pages > 0) {
+    chips.push(`${t.ingestOcrPages}: ${r.ocr_pages}`);
+  }
+  if (typeof r.degraded === "string" && r.degraded) chips.push(`⚠ ${r.degraded.slice(0, 80)}`);
   if (typeof r.written === "number") chips.push(`${t.ingestWritten}: ${r.written}`);
   if (typeof r.upserted === "number") chips.push(`${t.ingestUpserted}: ${r.upserted}`);
   if (Array.isArray(r.rejected) && r.rejected.length) chips.push(`${t.ingestRejected}: ${r.rejected.length}`);

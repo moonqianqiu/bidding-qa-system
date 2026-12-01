@@ -117,7 +117,7 @@ def test_doctor_disabled_reports_off(monkeypatch, capsys, settings_factory):
 _MD = "<!-- page:1 -->\n第一章 总则\n第一条 为了规范招标投标活动。"
 
 
-def _fake_parse_pdf(path, api_key=None):
+def _fake_parse_pdf(path, api_key=None, **kwargs):
     return {"markdown": _MD, "engine": "pdfplumber"}
 
 
@@ -196,7 +196,7 @@ def test_ingest_pdf_txt_suffix_dispatches_parse_txt(monkeypatch, capsys):
     monkeypatch.setattr("bidqa.ingest.pdf_parse.parse_txt",
                         lambda path: {"markdown": _MD, "engine": "txt"})
 
-    def _boom(path, api_key=None):
+    def _boom(path, api_key=None, **kwargs):
         raise AssertionError("txt 后缀不得走 PDF 解析")
 
     monkeypatch.setattr("bidqa.ingest.pdf_parse.parse_pdf", _boom)
