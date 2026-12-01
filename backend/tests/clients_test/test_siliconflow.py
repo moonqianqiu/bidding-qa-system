@@ -44,8 +44,8 @@ def test_embed_query_uses_same_entry():
 
 @respx.mock
 def test_429_raises_immediately_no_retry():
-    """429 红线（AGENTS/docs/01 §5）：嵌入/重排等非 sensenova 端点绝不重试 429，
-    立即 DataSourceError——原实现默认 retry_429=True 曾违反定版红线（审计 P0-3）。"""
+    """429 红线（AGENTS/docs/01 §5）：所有端点 429 一律不重试、立即 DataSourceError
+    （审计 P0-3：早期实现曾默认全局重试 429）。"""
     route = respx.post(f"{BASE}/embeddings").mock(
         return_value=httpx.Response(429, json={}))
     client = make_client()
@@ -56,7 +56,7 @@ def test_429_raises_immediately_no_retry():
 
 @respx.mock
 def test_5xx_retry_then_success():
-    """5xx/网络错误退避重试保留（与 429 定向重试的边界：只有 429 按端点白名单）。"""
+    """5xx/网络错误退避重试保留（边界：只对 5xx/网络退避，429 一律不重试）。"""
     route = respx.post(f"{BASE}/embeddings").mock(side_effect=[
         httpx.Response(500, json={}),
         httpx.Response(200, json={"data": [{"embedding": [0.1] * 4}]}),

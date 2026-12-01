@@ -1,6 +1,7 @@
 """M1-7：通用 OpenAI-compatible LLM 适配器（respx 模拟四方法）。"""
 
 import json as _json
+import logging
 
 import httpx
 import pytest
@@ -55,54 +56,12 @@ def test_500_raises_source_error():
         client.chat(MESSAGES)
 
 
-# ── 上游 429：仅 sensenova 中转端点重试，其他端点立即报错（用户口径）──
+# ── 上游 429：一律立即报错、不重试（2026-12-01 移除早期的 sensenova 定向重试）──
 SENSENOVA = "https://token.sensenova.cn/v1"
 
 
 @respx.mock
-def test_sensenova_429_stream_retries_before_first_byte(monkeypatch):
-    sleeps: list[float] = []
-    monkeypatch.setattr("bidqa.clients.llm.time.sleep", lambda s: sleeps.append(s))
-    route = respx.post(f"{SENSENOVA}/chat/completions").mock(side_effect=[
-        httpx.Response(429, json={"error": {"message": "tpm limit"}},
-                       headers={"Retry-After": "1"}),
-        sse_lines({"choices": [{"delta": {"content": "你"}}]},
-                  {"choices": [{"delta": {"content": "好"}}]}),
-    ])
-    client = ChatClient(SENSENOVA, "sk", "m")
-    assert list(client.chat_stream(MESSAGES)) == ["你", "好"]
-    assert route.call_count == 2
-    assert sleeps == [1.0]
-
-
-@respx.mock
-def test_sensenova_429_tool_round_retries(monkeypatch):
-    monkeypatch.setattr("bidqa.clients.llm.time.sleep", lambda s: None)
-    route = respx.post(f"{SENSENOVA}/chat/completions").mock(side_effect=[
-        httpx.Response(429, json={}),
-        sse_lines({"choices": [{"delta": {"tool_calls": [
-            {"index": 0, "id": "c1", "function": {"name": "search_database",
-                                                  "arguments": "{}"}}]}}]}),
-    ])
-    client = ChatClient(SENSENOVA, "sk", "m")
-    events = list(client.chat_stream_round(MESSAGES, tools=[]))
-    assert route.call_count == 2
-    assert events[0][0] == "tool" and events[0][1][2] == "search_database"
-
-
-@respx.mock
-def test_sensenova_429_exhausts_after_max_attempts(monkeypatch):
-    monkeypatch.setattr("bidqa.clients.llm.time.sleep", lambda s: None)
-    route = respx.post(f"{SENSENOVA}/chat/completions").mock(
-        return_value=httpx.Response(429, json={"error": {"message": "tpm limit"}}))
-    client = ChatClient(SENSENOVA, "sk", "m")
-    with pytest.raises(DataSourceError, match="429"):
-        list(client.chat_stream(MESSAGES))
-    assert route.call_count == 4  # 首发 + 3 次重试
-
-
-@respx.mock
-def test_other_host_429_stream_raises_without_retry():
+def test_429_stream_raises_without_retry():
     route = respx.post(f"{BASE}/chat/completions").mock(return_value=httpx.Response(429, json={}))
     client = ChatClient(BASE, "sk", "m")
     with pytest.raises(DataSourceError, match="429"):
@@ -111,7 +70,7 @@ def test_other_host_429_stream_raises_without_retry():
 
 
 @respx.mock
-def test_other_host_429_non_stream_raises_without_retry():
+def test_429_non_stream_raises_without_retry():
     route = respx.post(f"{BASE}/chat/completions").mock(return_value=httpx.Response(429, json={}))
     client = ChatClient(BASE, "sk", "m")
     with pytest.raises(DataSourceError, match="429"):
@@ -120,50 +79,27 @@ def test_other_host_429_non_stream_raises_without_retry():
 
 
 @respx.mock
-def test_sensenova_429_non_stream_retries(monkeypatch):
-    monkeypatch.setattr("bidqa.clients.llm.time.sleep", lambda s: None)
-    route = respx.post(f"{SENSENOVA}/chat/completions").mock(side_effect=[
-        httpx.Response(429, json={}),
-        httpx.Response(200, json={"choices": [{"message": {"content": "答案"}}]}),
-    ])
-    client = ChatClient(SENSENOVA, "sk", "m")
-    assert client.chat(MESSAGES) == "答案"
-    assert route.call_count == 2
-
-
-# ── 上游空流（200 但 0 个 data 块，2026-11-10 现场 trace 1023ef75bd21）：──
-# 仅自建中转端点补发一次；其他端点快速失败（与 429 同一端点白名单策略）。
-
-
-@respx.mock
-def test_sensenova_empty_stream_retries_once(monkeypatch):
-    monkeypatch.setattr("bidqa.clients.llm.time.sleep", lambda s: sleeps.append(s))
-    sleeps: list[float] = []
-    route = respx.post(f"{SENSENOVA}/chat/completions").mock(side_effect=[
-        sse_lines(),  # 200 空流：只有 [DONE]，无任何 data 块
-        sse_lines({"choices": [{"delta": {"content": "你"}}]}),
-    ])
-    client = ChatClient(SENSENOVA, "sk", "m")
-    assert list(client.chat_stream(MESSAGES)) == ["你"]
-    assert route.call_count == 2 and sleeps == [1.0]
-
-
-@respx.mock
-def test_sensenova_empty_stream_twice_gives_up(monkeypatch):
-    monkeypatch.setattr("bidqa.clients.llm.time.sleep", lambda s: None)
+def test_sensenova_host_429_also_raises_without_retry():
+    """白名单已移除：即便端点 host 是 token.sensenova.cn 也不再重试（锁删除，防回归）。"""
     route = respx.post(f"{SENSENOVA}/chat/completions").mock(
-        return_value=sse_lines())  # 持续空流
+        return_value=httpx.Response(429, json={}))
     client = ChatClient(SENSENOVA, "sk", "m")
-    assert list(client.chat_stream(MESSAGES)) == []  # 不抛错，交上层兜底
-    assert route.call_count == 2  # 首发 + 1 次补发，有界
+    with pytest.raises(DataSourceError, match="429"):
+        list(client.chat_stream(MESSAGES))
+    assert route.call_count == 1
+
+
+# ── 上游空流（200 但 0 个 data 块）：不补发，记 warning 后交上层兜底 ──
 
 
 @respx.mock
-def test_other_host_empty_stream_fails_fast():
+def test_empty_stream_returns_without_retry(caplog):
     route = respx.post(f"{BASE}/chat/completions").mock(return_value=sse_lines())
     client = ChatClient(BASE, "sk", "m")
-    assert list(client.chat_stream_round(MESSAGES, tools=[])) == []
-    assert route.call_count == 1  # 非中转端点不重试（禁止全局重试藏故障）
+    with caplog.at_level(logging.WARNING, logger="bidqa.clients.llm"):
+        assert list(client.chat_stream_round(MESSAGES, tools=[])) == []
+    assert route.call_count == 1  # 不重试
+    assert any("流式响应为空" in r.message for r in caplog.records)
 
 
 # ── 主槽位输出预算（CHAT_MAX_TOKENS）：思考型上游先烧 reasoning 再出正文，──

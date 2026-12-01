@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import logging
-import time
 from collections.abc import Iterator
 from typing import Any
 
@@ -17,33 +16,7 @@ import httpx
 
 from bidqa.clients.siliconflow import DataSourceError, _post_with_retry
 
-# 上游 429 退避：只对已知会频繁限流的自有中转端点重试，其他端点 429 立即报错（不盲目重试）
-RETRY_429_HOST = "token.sensenova.cn"
-_RETRY_429_MAX_ATTEMPTS = 4
-_RETRY_429_TOTAL_BUDGET = 45.0   # 重试等待总预算（秒），避免限流时长时间挂住流
-_RETRY_429_MAX_DELAY = 30.0
-# 上游空流（200 但 0 个 data 块，2026-11-10 trace 1023ef75bd21 现场复现）：
-# 与 429 同源的自建中转偶发故障。补发有界且仅在首字节未吐出时（零 chunk ⇒ 零 yield，
-# 重发绝不重复文本）；其他端点快速失败——与 429 同一端点白名单，不加全局重试藏故障。
-_EMPTY_STREAM_MAX_RETRIES = 1
-_EMPTY_STREAM_RETRY_DELAY = 1.0
-
 logger = logging.getLogger("bidqa.clients.llm")
-
-
-def retry_429_eligible(base_url: str) -> bool:
-    """该端点的 429 是否值得重试（仅 token.sensenova.cn 及其子域）。"""
-    host = (httpx.URL(base_url).host or "").lower()
-    return host == RETRY_429_HOST or host.endswith("." + RETRY_429_HOST)
-
-
-def _retry_429_delay(headers: Any, attempt: int) -> float:
-    """优先尊重 Retry-After，缺失则指数退避（2/4/8s）；单次封顶 30s。"""
-    try:
-        delay = float(headers.get("Retry-After", ""))
-    except (TypeError, ValueError):
-        delay = 2.0 * (2 ** attempt)
-    return max(0.0, min(delay, _RETRY_429_MAX_DELAY))
 
 
 class ChatClient:
@@ -54,7 +27,6 @@ class ChatClient:
         self._max_tokens = max_tokens
         # 通用 OpenAI-compatible 附加字段（模型族开关，如关闭思考）；chat_raw 原样透传不受影响
         self.extra_body = dict(extra_body or {})
-        self._retry_429 = retry_429_eligible(base_url)
         self._client = httpx.Client(
             base_url=base_url.rstrip("/"),
             headers={"Authorization": f"Bearer {api_key}"},
@@ -77,14 +49,13 @@ class ChatClient:
             self._client, "/chat/completions",
             self._budgeted({"model": self.model, "messages": messages,
                             "temperature": temperature}),
-            source="chat", retry_429=self._retry_429,
+            source="chat",
         )
         return data["choices"][0]["message"]["content"] or ""
 
     def chat_raw(self, payload: dict) -> dict:
         """评测/调试用：原样透传 payload，返回完整响应 JSON。"""
-        return _post_with_retry(self._client, "/chat/completions", payload, source="chat",
-                                retry_429=self._retry_429)
+        return _post_with_retry(self._client, "/chat/completions", payload, source="chat")
 
     def chat_tools(self, messages: list[dict], tools: list[dict],
                    temperature: float = 0.3) -> dict:
@@ -94,7 +65,7 @@ class ChatClient:
             self._client, "/chat/completions",
             self._budgeted({"model": self.model, "messages": messages, "tools": tools,
                             "temperature": temperature}),
-            source="chat", retry_429=self._retry_429,
+            source="chat",
         )
         return data["choices"][0]["message"]
 
@@ -117,43 +88,24 @@ class ChatClient:
 
     # ── 流式 ──
     def _stream_chunks(self, payload: dict) -> Iterator[dict]:
-        """流式请求单一入口：429 仅在可重试端点、且**首字节尚未吐出**时退避重试，
-        因此不会重复输出已流出的文本；其他状态码立即抛 DataSourceError（5031）。"""
+        """流式请求单一入口：非 200 立即抛 DataSourceError（5031 降级）；
+        200 但零 data 块记 warning 后按空流返回，由上层兜底（不做端点特判重试）。"""
         payload = self._budgeted({**payload, "stream": True})
-        attempt = 0
-        spent = 0.0
-        while True:
-            with self._client.stream("POST", "/chat/completions", json=payload) as resp:
-                if resp.status_code == 200:
-                    chunks = 0
-                    for line in resp.iter_lines():
-                        if not line.startswith("data:"):
-                            continue
-                        chunk = line[5:].strip()
-                        if chunk == "[DONE]":
-                            break
-                        chunks += 1
-                        yield json.loads(chunk)
-                    if chunks == 0:
-                        logger.warning("上游流式响应为空 model=%s attempt=%d", self.model, attempt + 1)
-                        # 空流补发：仅自建中转端点，且零 yield 时才安全（无已吐文本可重复）
-                        if self._retry_429 and attempt < _EMPTY_STREAM_MAX_RETRIES:
-                            attempt += 1
-                            time.sleep(_EMPTY_STREAM_RETRY_DELAY)
-                            continue
-                    return
+        with self._client.stream("POST", "/chat/completions", json=payload) as resp:
+            if resp.status_code != 200:
                 body = resp.read().decode("utf-8", "replace")
-                status, headers = resp.status_code, resp.headers
-            if status == 429 and self._retry_429 and attempt < _RETRY_429_MAX_ATTEMPTS - 1:
-                delay = _retry_429_delay(headers, attempt)
-                if spent + delay <= _RETRY_429_TOTAL_BUDGET:
-                    logger.warning("chat 429 退避重试 model=%s attempt=%d delay=%.1fs",
-                                   self.model, attempt + 1, delay)
-                    time.sleep(delay)
-                    spent += delay
-                    attempt += 1
+                raise DataSourceError("chat", f"HTTP {resp.status_code}: {body[:200]}")
+            chunks = 0
+            for line in resp.iter_lines():
+                if not line.startswith("data:"):
                     continue
-            raise DataSourceError("chat", f"HTTP {status}: {body[:200]}")
+                chunk = line[5:].strip()
+                if chunk == "[DONE]":
+                    break
+                chunks += 1
+                yield json.loads(chunk)
+            if chunks == 0:
+                logger.warning("上游流式响应为空 model=%s", self.model)
 
     def chat_stream(self, messages: list[dict], temperature: float = 0.3) -> Iterator[str]:
         """正文增量（跳过 reasoning_content）。"""

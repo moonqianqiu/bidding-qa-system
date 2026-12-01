@@ -30,12 +30,11 @@ class DataSourceError(RuntimeError):
 
 
 def _post_with_retry(client: httpx.Client, url: str, payload: dict,
-                     source: str, max_attempts: int = 3, retry_429: bool = False) -> dict:
-    """POST JSON；5xx/网络错误退避重试（1s/2s/4s）；**429 缺省不重试**（立即报错）。
+                     source: str, max_attempts: int = 3) -> dict:
+    """POST JSON；5xx/网络错误退避重试（1s/2s/4s），**429 一律立即报错、不重试**。
 
-    429 只对 token.sensenova.cn 定向重试（AGENTS 红线 / docs/01 §5）：由 ChatClient
-    按端点白名单显式传 retry_429=retry_429_eligible(base_url)；嵌入/重排/Tavily/Exa
-    等其余端点一律缺省 False——审计 P0-3（2026-11-15）：原默认 True 曾全局重试 429。
+    429 是上游限流信号，重试只会延长占用、把故障藏起来（AGENTS 红线 / docs/01 §5）：
+    嵌入/重排/主模型/联网全部端点同口径——不做端点特判，也不做全局重试。
     """
     last: Exception | None = None
     for attempt in range(max_attempts):
@@ -43,9 +42,7 @@ def _post_with_retry(client: httpx.Client, url: str, payload: dict,
             resp = client.post(url, json=payload)
             if resp.status_code == 200:
                 return resp.json()
-            if resp.status_code == 429 and not retry_429:
-                raise DataSourceError(source, f"HTTP 429: {resp.text[:200]}")
-            if resp.status_code in (429, 500, 502, 503, 504) and attempt < max_attempts - 1:
+            if resp.status_code in (500, 502, 503, 504) and attempt < max_attempts - 1:
                 time.sleep(2 ** attempt)
                 continue
             raise DataSourceError(source, f"HTTP {resp.status_code}: {resp.text[:200]}")
