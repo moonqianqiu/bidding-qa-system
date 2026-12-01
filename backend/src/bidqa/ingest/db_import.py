@@ -14,6 +14,7 @@ from typing import Any
 from openpyxl import load_workbook
 
 from bidqa.database.bp_repo import BpRepo
+from bidqa.ingest.curation import apply_curation
 from bidqa.ingest.normalize import normalize_amount, normalize_date, normalize_region
 
 # 中文表头 → §4.3 字段（白名单外表头忽略并警告）
@@ -82,6 +83,9 @@ def read_rows(path: str | Path, sheet: str | None = None) -> tuple[list[dict[str
         if not row.get("project_no"):
             warnings.append(f"第{idx}行缺项目编号，跳过")
             continue
+        row, curation_note = apply_curation(row)  # 已核实的源数据错误 → 记不可用（不猜值）
+        if curation_note:
+            warnings.append(curation_note)
         rows.append(row)
     wb.close()
     return rows, warnings
