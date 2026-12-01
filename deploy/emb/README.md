@@ -18,15 +18,24 @@
 | `install-win.sh` | 建 Python 3.12 venv + 装 `onnxruntime/onnx/tokenizers/fastapi/uvicorn`（**不装 torch**） |
 | `emb-start-win.sh` / `emb-stop-win.sh` | 用户级起停，pid 文件 `data/run/emb.pid`、日志 `data/run/emb.log` |
 
-模型文件（已在 `.gitignore`）：
+模型文件（已在 `.gitignore`）——**运行期只加载 3 个文件，合计 ~545MB**（`onnx_server.py:37-40`
+只读这三条路径，其余整包留着也不参与推理）：
 
 ```
-data/models/bge-m3-onnx/bge_m3_model.onnx       # fp32 图（655KB，权重在外置 data）
-data/models/bge-m3-onnx/bge_m3_model.onnx_data  # fp32 权重 2.1GiB
+# 运行必需（删掉服务就起不来）
 data/models/bge-m3-onnx/model_int8.onnx         # 量化后图（996KB）
-data/models/bge-m3-onnx/model_int8.onnx.data    # 量化后权重 543MB（生产用这个）
+data/models/bge-m3-onnx/model_int8.onnx.data    # 量化后权重 543MB
 data/models/bge-m3/tokenizer.json               # HF tokenizers（17MB）
+
+# 已裁剪（2026-12-01 释放 4.3GB）：只在「重新量化 / 重新导出 / 回远端」时需要
+data/models/bge-m3/pytorch_model.bin            # ✂ HF 原始权重 2.27GB
+data/models/bge-m3/colbert_linear.pt            # ✂ 未使用（ONNX 图已含 ColBERT 头）
+data/models/bge-m3-onnx/bge_m3_model.onnx{,_data}  # ✂ fp32 图 + 权重 2.1GB
+data/models/bge-m3-onnx/bge_m3_tokenizer.onnx   # ✂ 未使用（分词走 tokenizer.json）4.8MB
 ```
+
+保留的小件：`config.json` / `modules.json` / `1_Pooling/` / `sentencepiece.bpe.model` /
+`sparse_linear.pt`（合计 ~5MB，供口径追溯与慢分词器回退；运行期同样不加载）。
 
 部署步骤（实测：Windows 10 + Ryzen 5 4500U 6C / 15.4GB）：
 
@@ -35,7 +44,7 @@ bash deploy/emb/install-win.sh
 # 模型文件按下文「模型来源」准备；然后：
 bash deploy/emb/emb-start-win.sh          # 默认 127.0.0.1:8003
 curl -s http://127.0.0.1:8003/health      # device=cpu / backend=onnx-int8 / sparse=always
-python deploy/emb/onnx_ref_check.py       # 与 data/processed/emb_ref_remote.json 对比
+python deploy/emb/onnx_ref_check.py       # 与 deploy/emb/reference/emb_ref_remote.json 对比
 ```
 
 客户端（`backend/.env`）：
@@ -52,6 +61,21 @@ EMBEDDING_MODEL=BAAI/bge-m3
 - ONNX 图：`https://hf-mirror.com/yuniko-software/bge-m3-onnx/resolve/main/{bge_m3_model.onnx,bge_m3_model.onnx_data}`
 - int8：`python deploy/emb/quantize_onnx.py <fp32.onnx> data/models/bge-m3-onnx/model_int8.onnx`
   （动态量化，CPU 上约 20 分钟、峰值内存 ~4GB；**量化时不要同时跑 backend/PG/Neo4j 重负载**）
+
+**只补回被裁剪的文件**（日常运行不需要，仅重新量化/重导出时）：
+
+```bash
+# fp32 ONNX（重新量化用，2.1GB ≈ 3MB/s 下约 12 分钟）
+curl -L -o data/models/bge-m3-onnx/bge_m3_model.onnx \
+  https://hf-mirror.com/yuniko-software/bge-m3-onnx/resolve/main/bge_m3_model.onnx
+curl -L -o data/models/bge-m3-onnx/bge_m3_model.onnx_data \
+  https://hf-mirror.com/yuniko-software/bge-m3-onnx/resolve/main/bge_m3_model.onnx_data
+# HF 原始权重（2.27GB；fetch-weights.sh 会顺带拉 tokenizer 与线性头）
+bash deploy/emb/fetch-weights.sh
+```
+
+量化产物校验：`python deploy/emb/onnx_ref_check.py` 应输出 `PARITY PASS`
+（dense min ≥0.97 / sparse mean ≥0.99；2026-12-01 实测 dense 0.977584、sparse 0.990673）。
 
 ### 实测口径（2026-12-01）
 
