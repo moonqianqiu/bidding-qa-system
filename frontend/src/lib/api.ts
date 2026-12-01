@@ -176,11 +176,11 @@ export type FileParseResult = {
   file_ref: string;
   filename: string;
   engine: "pdf" | "txt" | "md";
-  pages_used: number[];
+  unit: "page" | "block";
   pages_total: number;
-  chars_used: number;
   chars_total: number;
-  truncated: boolean;
+  store_truncated: boolean;
+  select_by_query: boolean; // 超单文件预算 → 发送时按问题选段
   preview: string;
   ocr_pages: number[];
   ocr_skipped_pages: number[];

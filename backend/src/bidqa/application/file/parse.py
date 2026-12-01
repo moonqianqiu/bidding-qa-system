@@ -1,21 +1,24 @@
-"""聊天附件解析（Phase 1）：PDF/TXT/MD → 临时上下文文本（不落库、不嵌入）。
+"""聊天附件解析（Phase 1+2）：PDF/TXT/MD → 临时上下文（不落库、不嵌入）。
 
 边界（用户 2026-12-01 拍板）：
 - 只做「用完即走」的临时上下文，绝不自动入知识库；
-- 先给页范围，再显式截断：页数超限不静默取前 N 页，必须由调用方传 `page_range`；
-- 字符超限在页/行边界截断，`truncated=true` 如实上报；
-- 扫描件（无文本层）第一版不支持，明确报错并引导走入库。
+- **大文件不整塞、也不从头截断**：解析时只做「抽取 + 分块」（PDF=逐页、TXT/MD=段落块），
+  存**全量块**；发送时再按问题用 BM25 选相关块、在字符预算内注入（见 select.py / refs.py）。
+- 页范围（PDF，可选）：只解析指定页，作为精确缩小候选的备选；
+- 扫描件（无文本层）空页复用 OCR 槽位；整档 0 正文 → 拒收引导入库；
+- 解析/存储设**硬上限**（页数/字符）兜底防超长文档卡死，超限引导入库。
 
 解析器只依赖 pdfplumber；不 import FastAPI，HTTP 映射在 api/files.py。
+选段（BM25）在 select.py，jieba 惰性导入——导入本模块不拉起重依赖（导入守卫生效）。
 """
 
 from __future__ import annotations
 
 import io
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import pdfplumber
 
@@ -23,6 +26,7 @@ SUPPORTED_EXT = {".pdf": "pdf", ".txt": "txt", ".md": "md"}
 PAGE_RANGE_RE = re.compile(r"^\s*(\d+)\s*(?:-\s*(\d+))?\s*$")
 _OCR_DPI = 200
 _BLANK_INK_RATIO = 0.002  # 渲染后非白像素占比低于此值 → 空白页，不浪费 OCR
+_BLOCK_MAX_CHARS = 2_000  # TXT/MD 单块软上限（超长段落再按行切）
 
 
 class FileParseError(ValueError):
@@ -36,24 +40,40 @@ class FileParseError(ValueError):
 
 @dataclass
 class ParsedFile:
-    text: str                       # 注入 prompt 的正文（PDF 带【第N页】标记）
+    """解析产物：全量分块（供发送时按问题选段），不含注入期截断。
+
+    - blocks: [(序号, 全文)]——PDF 序号=页号，TXT/MD 序号=块号；
+    - unit: page / block（前端展示单位；模型侧标记固定用「页/段」）；
+    - pages_total: PDF=总页数，TXT/MD=总块数；
+    - chars_total: 全量分块正文字符数（未截断口径）。
+    """
+
     filename: str
-    engine: str                     # pdf / txt / md
-    pages_used: list[int] = field(default_factory=list)
+    engine: str                       # pdf / txt / md
+    unit: str = "page"                # page / block
+    blocks: list[tuple[int, str]] = field(default_factory=list)
     pages_total: int = 1
-    chars_used: int = 0
     chars_total: int = 0
-    truncated: bool = False
+    store_truncated: bool = False     # 命中存储硬上限（尾部丢弃，安全阀）
     preview: str = ""
     ocr_pages: list[int] = field(default_factory=list)
     ocr_skipped_pages: list[int] = field(default_factory=list)
     ocr_failed_pages: list[int] = field(default_factory=list)
 
     def public(self) -> dict[str, Any]:
-        """响应体（不含全文；全文只存 RefStore）。"""
-        data = asdict(self)
-        data.pop("text")
-        return data
+        """响应体（**不含 blocks 全文**；全文只存 RefStore，不返回前端）。"""
+        return {
+            "filename": self.filename,
+            "engine": self.engine,
+            "unit": self.unit,
+            "pages_total": self.pages_total,
+            "chars_total": self.chars_total,
+            "store_truncated": self.store_truncated,
+            "preview": self.preview,
+            "ocr_pages": list(self.ocr_pages),
+            "ocr_skipped_pages": list(self.ocr_skipped_pages),
+            "ocr_failed_pages": list(self.ocr_failed_pages),
+        }
 
 
 def parse_page_range(spec: str | None, pages_total: int, max_pages: int) -> list[int] | None:
@@ -85,16 +105,6 @@ def _decode_text(data: bytes) -> str:
         except UnicodeDecodeError:
             continue
     raise FileParseError("unsupported_encoding", "文本编码无法识别（请用 UTF-8/GBK）")
-
-
-def _cut(text: str, limit: int) -> tuple[str, bool]:
-    """在行边界截断；切点太靠前则硬截（避免把一段切成极短碎片）。"""
-    if len(text) <= limit:
-        return text, False
-    cut = text.rfind("\n", 0, limit)
-    if cut < limit * 0.5:
-        cut = limit
-    return text[:cut].rstrip(), True
 
 
 def _page_body(page: Any) -> str:
@@ -139,23 +149,26 @@ def _ocr_empty_page(page: Any, page_no: int, ocr_page: Callable[[bytes], str],
     return text
 
 
-def _parse_pdf(data: bytes, page_range: str | None, max_pages: int,
-               max_chars: int, ocr_page: Callable[[bytes], str] | None,
+def _parse_pdf(data: bytes, page_range: str | None, max_parse_pages: int,
+               store_max_chars: int, ocr_page: Callable[[bytes], str] | None,
                ocr_max_pages: int) -> ParsedFile:
     stats: dict[str, list[int]] = {"ocr": [], "failed": [], "skipped": []}
     with pdfplumber.open(io.BytesIO(data)) as pdf:
         pages_total = len(pdf.pages)
         if pages_total == 0:
             raise FileParseError("no_text", "PDF 没有页面", pages_total=0)
-        selected = parse_page_range(page_range, pages_total, max_pages)
+        selected = parse_page_range(page_range, pages_total, max_parse_pages)
         if selected is None:
-            if pages_total > max_pages:
+            if pages_total > max_parse_pages:
                 raise FileParseError(
                     "too_many_pages",
-                    f"文件共 {pages_total} 页，超过单次上限 {max_pages} 页；请指定页范围",
-                    pages_total=pages_total, max_pages=max_pages)
+                    f"文件共 {pages_total} 页，超过聊天解析上限 {max_parse_pages} 页；"
+                    "请指定页范围，或去入库后检索",
+                    pages_total=pages_total, max_pages=max_parse_pages)
             selected = list(range(1, pages_total + 1))
-        bodies: list[tuple[int, str]] = []
+        blocks: list[tuple[int, str]] = []
+        used = 0
+        store_truncated = False
         attempts = 0
         for n in selected:
             page = pdf.pages[n - 1]
@@ -166,8 +179,13 @@ def _parse_pdf(data: bytes, page_range: str | None, max_pages: int,
                     body = _ocr_empty_page(page, n, ocr_page, stats)
                 else:
                     stats["skipped"].append(n)
-            bodies.append((n, body))
-    if not any(body for _, body in bodies):
+            block_len = len(f"【第{n}页】\n") + len(body)
+            if used + block_len > store_max_chars:  # 存储安全阀：尾部丢弃
+                store_truncated = True
+                break
+            blocks.append((n, body))
+            used += block_len
+    if not any(body for _, body in blocks):
         configured = ocr_page is not None
         raise FileParseError(
             "scanned_pdf",
@@ -176,49 +194,70 @@ def _parse_pdf(data: bytes, page_range: str | None, max_pages: int,
             pages_used=selected, pages_total=pages_total, ocr_configured=configured,
             ocr_pages=stats["ocr"], ocr_failed_pages=stats["failed"],
             ocr_skipped_pages=stats["skipped"])
-    skipped = set(stats["skipped"])
-    failed = set(stats["failed"])
-    chars_total = sum(len(body) for _, body in bodies)
-    parts: list[str] = []
-    pages_used: list[int] = []
-    used = 0
-    truncated = False
-    for n, body in bodies:
-        label = f"【第{n}页】\n"
-        if body:
-            content = body
-        elif n in skipped:
-            content = "（本页无可提取文本；OCR 页数上限已到，请入库查看）"
-        elif n in failed:
-            content = "（本页无可提取文本；OCR 未成功）"
-        else:
-            content = "（本页无可提取文本，可能为扫描页）"
-        block = label + content
-        if used + len(block) > max_chars:
-            remain = max_chars - used - len(label)
-            content, _ = _cut(content, max(0, remain))
-            block = label + content
-            truncated = True
-        parts.append(block)
-        pages_used.append(n)
-        used += len(block)
-        if truncated:
-            break
-    text = "\n\n".join(parts)
-    return ParsedFile(text=text, filename="", engine="pdf", pages_used=pages_used,
-                      pages_total=pages_total, chars_used=len(text),
-                      chars_total=chars_total, truncated=truncated,
-                      preview=text[:200], ocr_pages=stats["ocr"],
-                      ocr_skipped_pages=stats["skipped"],
+    chars_total = sum(len(body) for _, body in blocks)
+    preview = next((body[:200] for _, body in blocks if body), "")
+    return ParsedFile(filename="", engine="pdf", unit="page", blocks=blocks,
+                      pages_total=pages_total, chars_total=chars_total,
+                      store_truncated=store_truncated, preview=preview,
+                      ocr_pages=stats["ocr"], ocr_skipped_pages=stats["skipped"],
                       ocr_failed_pages=stats["failed"])
 
 
+def _split_blocks(text: str) -> list[str]:
+    """TXT/MD → 段落块：按空行分段，超长段再按行累积切到 ~_BLOCK_MAX_CHARS；
+    单行本身超长（无换行）时按字符硬切。"""
+    blocks: list[str] = []
+    for para in re.split(r"\n\s*\n", text):
+        para = para.strip()
+        if not para:
+            continue
+        cur = ""
+        for line in para.splitlines() or [para]:
+            while len(line) > _BLOCK_MAX_CHARS:  # 超长单行：按字符硬切
+                if cur:
+                    blocks.append(cur)
+                    cur = ""
+                blocks.append(line[:_BLOCK_MAX_CHARS])
+                line = line[_BLOCK_MAX_CHARS:]
+            if cur and len(cur) + len(line) + 1 > _BLOCK_MAX_CHARS:
+                blocks.append(cur)
+                cur = line
+            else:
+                cur = f"{cur}\n{line}" if cur else line
+        if cur.strip():
+            blocks.append(cur)
+    return blocks or [text]
+
+
+def _parse_text(text: str, engine: str, store_max_chars: int) -> ParsedFile:
+    parts = _split_blocks(text)
+    blocks: list[tuple[int, str]] = []
+    used = 0
+    store_truncated = False
+    for i, body in enumerate(parts, start=1):
+        label = f"【第{i}段】\n"
+        if used + len(label) + len(body) > store_max_chars:
+            store_truncated = True
+            break
+        blocks.append((i, body))
+        used += len(label) + len(body)
+    chars_total = sum(len(b) for _, b in blocks)
+    preview = next((b[:200] for _, b in blocks if b), "")
+    return ParsedFile(filename="", engine=engine, unit="block", blocks=blocks,
+                      pages_total=len(blocks), chars_total=chars_total,
+                      store_truncated=store_truncated, preview=preview)
+
+
 def parse_file(filename: str, data: bytes, *, page_range: str | None = None,
-               max_pages: int = 10, max_chars: int = 10_000,
                max_bytes: int = 5 * 1024 * 1024,
+               max_parse_pages: int = 400,
+               store_max_chars: int = 600_000,
                ocr_page: Callable[[bytes], str] | None = None,
                ocr_max_pages: int = 3) -> ParsedFile:
-    """入口：扩展名分派 + 体积/页数/字符三重限额。失败一律 FileParseError。"""
+    """入口：扩展名分派 + 体积/硬上限校验。失败一律 FileParseError。
+
+    不再在解析期按预算截断——全量分块存入 ParsedFile，注入预算由发送侧选段处理。
+    """
     name = Path(filename.replace("\\", "/")).name
     ext = Path(name).suffix.lower()
     engine = SUPPORTED_EXT.get(ext)
@@ -231,18 +270,12 @@ def parse_file(filename: str, data: bytes, *, page_range: str | None = None,
     if not data:
         raise FileParseError("empty_file", "文件为空", filename=name)
     if engine == "pdf":
-        parsed = _parse_pdf(data, page_range, max_pages, max_chars,
-                        ocr_page, ocr_max_pages)
+        parsed = _parse_pdf(data, page_range, max_parse_pages, store_max_chars,
+                            ocr_page, ocr_max_pages)
     else:
         text = _decode_text(data).strip()
         if not text:
             raise FileParseError("no_text", "文件没有正文", filename=name)
-        chars_total = len(text)
-        text, truncated = _cut(text, max_chars)
-        parsed = ParsedFile(text=text, filename=name, engine=engine,
-                            pages_used=[1], pages_total=1,
-                            chars_used=len(text), chars_total=chars_total,
-                            truncated=truncated, preview=text[:200])
+        parsed = _parse_text(text, engine, store_max_chars)
     parsed.filename = name
-    parsed.preview = parsed.text[:200]
     return parsed

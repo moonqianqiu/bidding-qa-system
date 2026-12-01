@@ -48,8 +48,10 @@ class Settings(BaseSettings):
     CHAT_MAX_TOKENS: int | None = None  # 主槽位输出预算；留空=不传（用上游默认）
     # 聊天附件（F2 临时上下文；不落库、不嵌入）
     CHAT_FILE_MAX_MB: int = 5  # 单文件体积上限
-    CHAT_FILE_MAX_PAGES: int = 10  # 单文件页数上限（超出须显式给页范围）
-    CHAT_FILE_MAX_CHARS: int = 10_000  # 注入 prompt 的字符上限（超出在页/行边界显式截断）
+    CHAT_FILE_MAX_PAGES: int = 10  # 「大文件」提示阈值：超过则发送时按问题选页（不再是硬错误）
+    CHAT_FILE_MAX_CHARS: int = 15_000  # 单文件注入 prompt 的字符预算（整段注入/按问题选页共用）
+    CHAT_FILE_PARSE_MAX_PAGES: int = 400  # 解析硬上限（超出引导入库/指定页范围，防超长文档卡死）
+    CHAT_FILE_STORE_MAX_CHARS: int = 600_000  # 解析后全文存储硬上限（安全阀，防内存爆炸）
     CHAT_FILE_OCR_MAX_PAGES: int = 3  # 聊天场景扫描页 OCR 上限（超出页记 ocr_skipped）
     CHAT_FILE_PARSE_TIMEOUT_SECONDS: int = 60  # 单文件解析总超时（含 OCR）
     VISION_BASE_URL: str = ""

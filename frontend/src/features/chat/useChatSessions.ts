@@ -104,9 +104,12 @@ export function useChatSessions(authUser: AuthUser | null) {
     listConversations()
       .then((r) => {
         const convs = r.conversations.map(toConversation);
-        const next = convs.length ? convs : [newConversation()];
-        setConvos(next);
-        setActiveId(next[0].id);
+        // 默认落在**全新空会话**上，而不是自动选中历史首条：历史会话正文是惰性加载的，
+        // 直接选中会让页面看着像新会话，一发送却静默续写进那条旧会话（本地视图与
+        // 服务端历史错位）。历史照常列在侧栏，点开才 openConversation 拉取正文。
+        const fresh = newConversation();
+        setConvos([fresh, ...convs]);
+        setActiveId(fresh.id);
       })
       .catch(() => {
         const c = newConversation();

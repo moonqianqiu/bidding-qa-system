@@ -16,7 +16,7 @@ import IngestAuditPage from "@/app/system/ingest/audit/page";
 // 404 兜底页：大号渐变 404 + 提示语，居中
 function NotFound() {
   return (
-    <main className="flex min-h-dvh flex-1 flex-col items-center justify-center gap-3 bg-base p-8 text-center">
+    <main className="flex min-h-dvh flex-1 flex-col items-center justify-center gap-3 bg-canvas p-8 text-center">
       <p className="text-grad text-7xl font-semibold tracking-tight">404</p>
       <p className="text-sm text-dim">This page could not be found.</p>
       <a

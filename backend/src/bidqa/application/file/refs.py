@@ -1,7 +1,10 @@
-"""聊天附件引用存储（docs/01 §3.x）：file_ref → 解析文本的进程内 TTL 缓存。
+"""聊天附件引用存储（docs/01 §3.x）：file_ref → 解析后的**全量分块**（进程内 TTL 缓存）。
 
 与 image_ref 同构（application/image/refs.py）：/api/files/parse 写入、chat worker 读取；
-只进模型、不落库；TTL 600s、有界 32 条。全文只存在这里，不返回给前端。
+只进模型、不落库；TTL 600s、有界 32 条。全文（分块）只存在这里，不返回给前端。
+
+注入时按「问题」选段（select.py，BM25）+ 字符预算（默认 CHAT_FILE_MAX_CHARS）：
+小文件整段注入；大文件只挑最相关块，并如实标注用了哪些页/段。
 """
 
 from __future__ import annotations
@@ -10,6 +13,8 @@ import threading
 import time
 import uuid
 from typing import TYPE_CHECKING, Any
+
+from bidqa.application.file.select import select_blocks
 
 if TYPE_CHECKING:  # 仅类型注解：避免 chat worker 传递性拉起 pdfplumber
     from bidqa.application.file.parse import ParsedFile
@@ -41,7 +46,7 @@ class FileRefStore:
                 self._items = alive
             ref = f"file_{uuid.uuid4().hex[:12]}"
             record = parsed.public()
-            record["text"] = parsed.text
+            record["blocks"] = list(parsed.blocks)  # 全量分块只存这里，不进响应体
             self._items[ref] = (record, now)
             return ref
 
@@ -65,27 +70,41 @@ def get_file_ref_store() -> FileRefStore:
     return _store
 
 
-def file_context_block(refs: list[str]) -> str:
-    """file_refs → 【文件内容】上下文块（过期/未知 ref 静默跳过）。"""
+def file_context_block(refs: list[str], *, question: str = "",
+                       budget: int | None = None) -> str:
+    """file_refs → 【文件内容】上下文块（过期/未知 ref 静默跳过）。
+
+    按问题在 budget 字符内选相关块注入；标注实际用了哪些页/段。
+    """
     if not refs:
         return ""
+    if budget is None:
+        from bidqa.config import get_settings
+        budget = get_settings().CHAT_FILE_MAX_CHARS
     records = [r for r in (get_file_ref_store().get(ref) for ref in refs) if r]
     if not records:
         return ""
-    blocks: list[str] = []
+    blocks_out: list[str] = []
     for r in records:
-        total = int(r.get("pages_total") or 1)
-        used = r.get("pages_used") or [1]
-        if r.get("engine") in ("txt", "md"):
-            where = "全文"
-        elif len(used) > 1:
-            where = f"第{used[0]}-{used[-1]}页 / 共{total}页"
-        else:
-            where = f"第{used[0]}页 / 共{total}页"
-        cut = "；已截断" if r.get("truncated") else ""
-        # 防止文件内容伪造围栏（提示注入）：打断与定界符完全一致的序列
-        body = (r.get("text") or "").replace("<<<FILE", "<<< FILE").replace("FILE>>>", "FILE >>>")
-        blocks.append(
-            f"【用户上传文件：{r.get('filename') or '未命名'}；{where}{cut}】\n"
-            f"{_UNTRUSTED}\n<<<FILE\n{body}\nFILE>>>")
-    return "\n\n".join(blocks)
+        blocks = [(int(n), body or "") for n, body in (r.get("blocks") or [])]
+        if not blocks:
+            continue
+        unit = r.get("unit") or "page"
+        unit_cn = "段" if unit == "block" else "页"
+        total = int(r.get("pages_total") or len(blocks) or 1)
+        chosen, truncated, labels = select_blocks(blocks, question, budget, unit)
+        parts = [f"【第{n}{unit_cn}】\n{body or f'（本{unit_cn}无可提取文本）'}"
+                 for n, body in chosen]
+        body_text = "\n\n".join(parts)
+        # 防提示注入：打断与定界符完全一致的序列
+        body_text = body_text.replace("<<<FILE", "<<< FILE").replace("FILE>>>", "FILE >>>")
+        where = f"共{total}{unit_cn}"
+        if r.get("store_truncated"):
+            where += "；已截断（超出存储上限）"
+        if truncated:
+            labels_s = "、".join(str(x) for x in labels) if labels else "—"
+            where += f"；已按问题选取{unit_cn}：{labels_s}（预算 {budget} 字符）"
+        blocks_out.append(
+            f"【用户上传文件：{r.get('filename') or '未命名'}；{where}】\n"
+            f"{_UNTRUSTED}\n<<<FILE\n{body_text}\nFILE>>>")
+    return "\n\n".join(blocks_out)

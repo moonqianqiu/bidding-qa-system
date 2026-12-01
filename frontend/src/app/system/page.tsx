@@ -149,7 +149,7 @@ export default function SystemSettingsPage() {
   );
 
   return (
-    <main className="scroll-slim min-h-full flex-1 overflow-y-auto bg-base px-6 py-6 text-fg">
+    <main className="scroll-slim min-h-full flex-1 overflow-y-auto bg-canvas px-6 py-6 text-fg">
       <div className="mx-auto max-w-5xl">
         <PageHeader
           icon="settings"
@@ -161,7 +161,7 @@ export default function SystemSettingsPage() {
 
         {/* 顶部常驻小提示：保存过 .env 但后端还没重启时一直显示（重启进程后自动消失） */}
         {restartPending && !forbidden && (
-          <div className="sticky top-0 z-10 mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-warn/30 bg-base/90 px-3.5 py-2.5 text-xs text-warn shadow-card backdrop-blur">
+          <div className="sticky top-0 z-10 mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-warn/30 bg-canvas/90 px-3.5 py-2.5 text-xs text-warn shadow-card backdrop-blur">
             <Icon name="refresh" size={14} className="shrink-0" />
             <span className="flex-1">{t.advancedRestartBanner}</span>
             <code className="rounded-md border border-warn/30 bg-warn/10 px-2 py-0.5 font-mono text-[11px] text-warn">

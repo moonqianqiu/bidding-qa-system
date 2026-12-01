@@ -89,9 +89,9 @@ def parse_attachment(payload: FileParseRequest, request: Request,
     def _run() -> Any:
         return parse_file(
             name, data, page_range=payload.page_range,
-            max_pages=settings.CHAT_FILE_MAX_PAGES,
-            max_chars=settings.CHAT_FILE_MAX_CHARS,
             max_bytes=settings.CHAT_FILE_MAX_MB * 1024 * 1024,
+            max_parse_pages=settings.CHAT_FILE_PARSE_MAX_PAGES,
+            store_max_chars=settings.CHAT_FILE_STORE_MAX_CHARS,
             ocr_page=ocr_page,
             ocr_max_pages=settings.CHAT_FILE_OCR_MAX_PAGES,
         )
@@ -136,10 +136,12 @@ def parse_attachment(payload: FileParseRequest, request: Request,
         _note(400)
         return _bad("文件解析失败（可能已损坏或加密）", {"reason": "parse_error"})
     ref = get_file_ref_store().put(parsed)
-    logger.info("file_ref=%s name=%s engine=%s pages=%s/%s chars=%s truncated=%s "
-                "ocr=%s/%s skipped=%s", ref, name, parsed.engine,
-                len(parsed.pages_used), parsed.pages_total, parsed.chars_used,
-                parsed.truncated, len(parsed.ocr_pages), parsed.pages_total,
+    logger.info("file_ref=%s name=%s engine=%s blocks=%s/%s chars=%s store_cut=%s "
+                "ocr=%s skipped=%s", ref, name, parsed.engine,
+                len(parsed.blocks), parsed.pages_total, parsed.chars_total,
+                parsed.store_truncated, len(parsed.ocr_pages),
                 parsed.ocr_skipped_pages)
     _note(200)
-    return {"file_ref": ref, **parsed.public()}
+    # 预算 ≤ 单文件字符上限时整段注入，否则发送时按问题选页（前端据此给提示）
+    return {"file_ref": ref, **parsed.public(),
+            "select_by_query": parsed.chars_total > settings.CHAT_FILE_MAX_CHARS}

@@ -1,4 +1,4 @@
-"""聊天附件解析（Phase 1）：PDF/TXT/MD、页范围、显式截断、扫描件拒绝 + file_ref 生命周期。"""
+"""聊天附件解析（Phase 1+2）：PDF/TXT/MD 分块、页范围、扫描件 OCR、硬上限、按问题选段。"""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from PIL import Image, ImageDraw
 
 from bidqa.application.file.parse import FileParseError, ParsedFile, parse_file
 from bidqa.application.file.refs import FileRefStore, file_context_block
+from bidqa.application.file.select import select_blocks
 
 
 def _build_pdf(pages: list[str]) -> bytes:
@@ -48,51 +49,65 @@ def _build_pdf(pages: list[str]) -> bytes:
 # ── TXT / MD ──
 def test_txt_utf8_roundtrip() -> None:
     parsed = parse_file("a.txt", "招标文件正文".encode("utf-8"))
-    assert parsed.engine == "txt" and parsed.pages_used == [1]
-    assert parsed.text == "招标文件正文" and parsed.truncated is False
+    assert parsed.engine == "txt" and parsed.unit == "block"
+    assert parsed.blocks == [(1, "招标文件正文")]
+    assert parsed.pages_total == 1 and parsed.chars_total == len("招标文件正文")
 
 
 def test_txt_gb18030_fallback() -> None:
     parsed = parse_file("a.txt", "招标投标法".encode("gb18030"))
-    assert parsed.text == "招标投标法"  # UTF-8 失败后按 GB18030 兜底
+    assert parsed.blocks[0][1] == "招标投标法"  # UTF-8 失败后按 GB18030 兜底
 
 
-def test_txt_truncation_is_explicit() -> None:
-    parsed = parse_file("a.txt", ("甲" * 30).encode(), max_chars=10)
-    assert parsed.truncated is True
-    assert parsed.chars_total == 30 and parsed.chars_used <= 10
+def test_txt_splits_on_blank_lines() -> None:
+    parsed = parse_file("a.txt", "段落一\n\n段落二\n\n段落三".encode())
+    assert [b for _, b in parsed.blocks] == ["段落一", "段落二", "段落三"]
+    assert parsed.pages_total == 3
+
+
+def test_txt_long_paragraph_split() -> None:
+    parsed = parse_file("a.txt", ("甲" * 5000).encode())
+    assert len(parsed.blocks) > 1  # 超 _BLOCK_MAX_CHARS 再切
+    assert parsed.chars_total == 5000
 
 
 def test_md_supported() -> None:
     assert parse_file("a.md", b"# title\nbody").engine == "md"
 
 
-# ── PDF ──
-def test_pdf_pages_and_markers() -> None:
+# ── PDF：分块 / 页范围 / 硬上限 ──
+def test_pdf_blocks_and_markers() -> None:
     parsed = parse_file("a.pdf", _build_pdf(["Alpha", "Beta"]))
-    assert parsed.engine == "pdf" and parsed.pages_total == 2
-    assert parsed.pages_used == [1, 2]
-    assert "【第1页】" in parsed.text and "Alpha" in parsed.text
-    assert "【第2页】" in parsed.text and "Beta" in parsed.text
+    assert parsed.engine == "pdf" and parsed.unit == "page"
+    assert parsed.pages_total == 2 and [n for n, _ in parsed.blocks] == [1, 2]
+    assert "Alpha" in parsed.blocks[0][1] and "Beta" in parsed.blocks[1][1]
+
+
+def test_pdf_not_truncated_at_parse() -> None:
+    # 解析期不再按预算截断：所有页全存
+    parsed = parse_file("a.pdf", _build_pdf(["A" * 400] * 5))
+    assert len(parsed.blocks) == 5
+    assert parsed.chars_total > 1500
 
 
 def test_pdf_page_range_selects_pages() -> None:
     parsed = parse_file("a.pdf", _build_pdf(["Alpha", "Beta", "Gamma"]), page_range="2")
-    assert parsed.pages_used == [2]
-    assert "Beta" in parsed.text and "Alpha" not in parsed.text
+    assert [n for n, _ in parsed.blocks] == [2]
+    assert "Beta" in parsed.blocks[0][1] and "Alpha" not in parsed.blocks[0][1]
     assert parsed.pages_total == 3  # 总页数如实上报
 
 
-def test_pdf_too_many_pages_requires_range() -> None:
+def test_pdf_over_parse_cap_requires_range_or_ingest() -> None:
     with pytest.raises(FileParseError) as exc:
-        parse_file("a.pdf", _build_pdf(["A", "B", "C"]), max_pages=2)
+        parse_file("a.pdf", _build_pdf(["A", "B", "C"]), max_parse_pages=2)
     assert exc.value.reason == "too_many_pages"
     assert exc.value.detail["pages_total"] == 3 and exc.value.detail["max_pages"] == 2
 
 
 def test_pdf_range_exceeding_cap_rejected() -> None:
     with pytest.raises(FileParseError) as exc:
-        parse_file("a.pdf", _build_pdf(["A", "B", "C"]), page_range="1-3", max_pages=2)
+        parse_file("a.pdf", _build_pdf(["A", "B", "C"]), page_range="1-3",
+                   max_parse_pages=2)
     assert exc.value.reason == "too_many_pages"
 
 
@@ -102,13 +117,13 @@ def test_pdf_invalid_range_rejected() -> None:
     assert exc.value.reason == "invalid_page_range"
 
 
-def test_pdf_char_truncation_stops_at_page_boundary() -> None:
-    parsed = parse_file("a.pdf", _build_pdf(["A" * 200, "B" * 200]), max_chars=120)
-    assert parsed.truncated is True
-    assert parsed.pages_used == [1]
-    assert parsed.chars_used <= 120 and parsed.chars_total > 120
+def test_pdf_store_cap_truncates_tail() -> None:
+    parsed = parse_file("a.pdf", _build_pdf(["A" * 400] * 5), store_max_chars=500)
+    assert parsed.store_truncated is True
+    assert len(parsed.blocks) < 5
 
 
+# ── 扫描件 OCR ──
 def test_scanned_pdf_rejected() -> None:
     image = Image.new("RGB", (240, 240), "white")
     buf = io.BytesIO()
@@ -134,16 +149,17 @@ def test_scanned_pdf_ocr_fills_page() -> None:
     calls: list[bytes] = []
     parsed = parse_file("scan.pdf", _scanned_pdf(),
                         ocr_page=lambda b: calls.append(b) or "OCR 识别文本")
-    assert parsed.ocr_pages == [1] and "OCR 识别文本" in parsed.text
+    assert parsed.ocr_pages == [1]
+    assert "OCR 识别文本" in parsed.blocks[0][1]
     assert calls and calls[0].startswith(b"\xff\xd8")  # 渲染结果是 JPEG
 
 
 def test_scanned_pdf_ocr_cap_marks_skipped() -> None:
-    parsed = parse_file("scan.pdf", _scanned_pdf(pages=4), max_pages=4,
+    parsed = parse_file("scan.pdf", _scanned_pdf(pages=4),
                         ocr_page=lambda b: "OCR 文本", ocr_max_pages=2)
     assert parsed.ocr_pages == [1, 2]
     assert parsed.ocr_skipped_pages == [3, 4]
-    assert "OCR 页数上限已到" in parsed.text
+    assert parsed.blocks[2][1] == "" and parsed.blocks[3][1] == ""  # 跳过页留空
 
 
 def test_scanned_pdf_ocr_failure_rejected_with_detail() -> None:
@@ -188,23 +204,58 @@ def test_empty_file_rejected() -> None:
     assert exc.value.reason == "empty_file"
 
 
+# ── 按问题选段（select_blocks）──
+def test_select_all_when_within_budget() -> None:
+    blocks = [(1, "短内容"), (2, "另一段")]
+    chosen, truncated, labels = select_blocks(blocks, "任意问题", budget=10_000)
+    assert chosen == blocks and truncated is False and labels == [1, 2]
+
+
+def test_select_picks_relevant_block_by_question() -> None:
+    blocks = [
+        (1, "本项目无关的施工安全说明" * 20),
+        (2, "本项目预算金额为300万元，最高限价300万元" * 20),
+        (3, "其他人员配置要求" * 20),
+    ]
+    chosen, truncated, labels = select_blocks(blocks, "预算金额是多少", budget=200)
+    assert truncated is True and 2 in labels
+    assert any("预算" in body for _, body in chosen)
+
+
+def test_select_zero_budget_empty() -> None:
+    chosen, truncated, labels = select_blocks([(1, "x")], "q", budget=0)
+    assert chosen == [] and truncated is True and labels == []
+
+
 # ── file_ref 生命周期与上下文块 ──
 def _parsed(**kw) -> ParsedFile:
-    base = dict(text="【第1页】\nhello", filename="招标文件.pdf", engine="pdf",
-                pages_used=[1], pages_total=3, chars_used=10, chars_total=20,
-                truncated=True, preview="hello")
+    base = dict(filename="招标文件.pdf", engine="pdf", unit="page",
+                blocks=[(1, "hello"), (2, "world")], pages_total=2,
+                chars_total=11, store_truncated=False, preview="hello")
     base.update(kw)
     return ParsedFile(**base)
 
 
-def test_file_context_block_labels_and_fence(monkeypatch) -> None:
+def test_file_context_block_fits_whole(monkeypatch) -> None:
     store = FileRefStore(ttl=60, max_entries=4)
     ref = store.put(_parsed())
     monkeypatch.setattr("bidqa.application.file.refs.get_file_ref_store", lambda: store)
-    block = file_context_block([ref, "missing"])
-    assert "招标文件.pdf" in block
-    assert "第1页 / 共3页" in block and "已截断" in block
+    block = file_context_block([ref, "missing"], question="hello")
+    assert "招标文件.pdf" in block and "共2页" in block
+    assert "【第1页】" in block and "hello" in block and "【第2页】" in block
+    assert "已按问题选取" not in block  # 全文装得下 → 不选段
     assert "<<<FILE" in block and "不可信资料" in block
+
+
+def test_file_context_block_selects_when_over_budget(monkeypatch) -> None:
+    store = FileRefStore(ttl=60, max_entries=4)
+    big = _parsed(blocks=[(1, "无关" * 50), (2, "预算金额最高限价" * 50), (3, "其他" * 50)],
+                  pages_total=3, chars_total=600)
+    ref = store.put(big)
+    monkeypatch.setattr("bidqa.application.file.refs.get_file_ref_store", lambda: store)
+    block = file_context_block([ref], question="预算金额", budget=120)
+    assert "已按问题选取页" in block and "2" in block
+    assert "预算" in block
 
 
 def test_file_ref_store_ttl_expiry() -> None:

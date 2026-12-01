@@ -66,7 +66,7 @@ export default function LoginPage() {
     "focus-ring mt-1.5 w-full rounded-xl border border-line bg-panel-2 px-3 py-2.5 text-sm text-fg outline-none placeholder:text-faint transition focus:border-accent/50";
 
   return (
-    <main className="relative flex min-h-dvh items-center justify-center overflow-hidden bg-base px-4 text-fg">
+    <main className="relative flex min-h-dvh items-center justify-center overflow-hidden bg-canvas px-4 text-fg">
       {/* 背景装饰光晕 */}
       <div className="pointer-events-none absolute -top-32 left-1/2 h-72 w-72 -translate-x-1/2 rounded-full bg-accent/20 blur-3xl" />
       <div className="pointer-events-none absolute -bottom-24 right-1/4 h-64 w-64 rounded-full bg-accent-2/15 blur-3xl" />

@@ -106,7 +106,7 @@ export type Attachment = {
   error?: boolean;
 };
 
-// F2 聊天附件（PDF/TXT/MD，临时上下文）：选文件时解析，发送只带 file_ref。
+// F2 聊天附件（PDF/TXT/MD，临时上下文）：选文件即解析成 file_ref，发送只带 file_ref。
 export type FileAttachment = {
   id: string;
   name: string;
@@ -115,9 +115,9 @@ export type FileAttachment = {
   ref?: string;
   reason?: string;      // 后端 detail.reason（too_many_pages/scanned_pdf/...）
   error?: string;       // 后端 message（兜底展示）
-  pagesUsed?: number[];
+  unit?: "page" | "block"; // 分块单位（页 / 段）
   pagesTotal?: number;
-  truncated?: boolean;
+  selectByQuery?: boolean; // 大文件：发送时按问题选段
   ocrPages?: number[];
   ocrSkipped?: number[];
 };

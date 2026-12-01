@@ -177,7 +177,8 @@ def _run_main(job: ChatJob, emit: EventFn) -> JobOutcome:
     image_block = image_context_block(job.image_refs)
     if image_block:
         question = f"{question}\n\n{image_block}"
-    file_block = file_context_block(job.file_refs)  # 临时附件：同样只进模型、不落库
+    # 临时附件：只进模型、不落库；按原问题选相关页/段（不受已拼入的图片块影响）
+    file_block = file_context_block(job.file_refs, question=job.message)
     if file_block:
         question = f"{question}\n\n{file_block}"
     result = loop.run(

@@ -39,7 +39,7 @@ def direct_rag_answer(question: str, lang: str, image_refs: list[str],
     result = retriever.retrieve(question)
     retrieve_ms = int((time.perf_counter() - t0) * 1000)
     image_block = image_context_block(image_refs)  # 降级路径同样带图片上下文
-    file_block = file_context_block(file_refs or [])  # 以及临时附件上下文
+    file_block = file_context_block(file_refs or [], question=question)  # 临时附件（按问题选段）
     context_block = "\n\n".join(b for b in (image_block, file_block) if b)
     answer = ("The knowledge base does not cover this content." if lang == "en"
               else "知识库未包含相关内容。")

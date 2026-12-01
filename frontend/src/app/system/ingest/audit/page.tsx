@@ -72,7 +72,7 @@ export default function IngestAuditPage() {
   };
 
   return (
-    <main className="scroll-slim min-h-full flex-1 overflow-y-auto bg-base px-6 py-6 text-fg">
+    <main className="scroll-slim min-h-full flex-1 overflow-y-auto bg-canvas px-6 py-6 text-fg">
       <div className="mx-auto max-w-6xl">
         <PageHeader
           icon="console"

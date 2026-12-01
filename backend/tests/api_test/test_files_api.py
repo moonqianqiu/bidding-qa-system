@@ -68,9 +68,10 @@ def test_parse_txt_success(settings_factory) -> None:
     assert r.status_code == 200
     body = r.json()
     assert body["file_ref"].startswith("file_")
-    assert body["engine"] == "txt" and body["truncated"] is False
+    assert body["engine"] == "txt" and body["unit"] == "block"
+    assert body["pages_total"] == 1 and body["select_by_query"] is False
     assert body["preview"].startswith("招标文件正文")
-    assert "text" not in body  # 全文只存 RefStore
+    assert "text" not in body and "blocks" not in body  # 全文只存 RefStore
 
 
 def test_parse_oversize_413(settings_factory) -> None:
@@ -97,7 +98,7 @@ def test_parse_invalid_base64_400(settings_factory) -> None:
 
 
 def test_parse_too_many_pages_and_page_range_rescue(settings_factory) -> None:
-    client = _client(settings_factory, USERS_ENABLED="false", CHAT_FILE_MAX_PAGES="1")
+    client = _client(settings_factory, USERS_ENABLED="false", CHAT_FILE_PARSE_MAX_PAGES="1")
     pdf = _b64(_build_pdf(["Alpha", "Beta"]))
     blocked = client.post("/api/files/parse", json={
         "filename": "a.pdf", "content_base64": pdf})
@@ -109,7 +110,15 @@ def test_parse_too_many_pages_and_page_range_rescue(settings_factory) -> None:
     rescued = client.post("/api/files/parse", json={
         "filename": "a.pdf", "content_base64": pdf, "page_range": "2"})
     assert rescued.status_code == 200
-    assert rescued.json()["pages_used"] == [2]
+    assert rescued.json()["unit"] == "page" and rescued.json()["pages_total"] == 2
+
+
+def test_parse_select_by_query_flag(settings_factory) -> None:
+    client = _client(settings_factory, USERS_ENABLED="false", CHAT_FILE_MAX_CHARS="10")
+    r = client.post("/api/files/parse", json={
+        "filename": "a.txt", "content_base64": _b64(("甲" * 100).encode())})
+    assert r.status_code == 200
+    assert r.json()["select_by_query"] is True  # 超预算 → 发送时按问题选段
 
 
 def test_chat_schema_file_refs_max_three() -> None:
@@ -149,4 +158,5 @@ def test_health_exposes_chat_file_limits(settings_factory) -> None:
     assert r.status_code == 200
     limits = r.json()["chat_file"]
     assert limits["max_total"] == 3
+    assert limits["max_chars"] == 15000  # 单文件注入预算
     assert limits["max_pages"] >= 1 and limits["ocr_max_pages"] >= 1

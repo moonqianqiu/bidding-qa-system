@@ -147,7 +147,7 @@ export default function Home() {
   }
 
   return (
-    <div className="flex h-dvh bg-base text-fg">
+    <div className="flex h-dvh bg-canvas text-fg">
       <Sidebar
         authUser={authUser}
         canExport={!!active?.messages.length}

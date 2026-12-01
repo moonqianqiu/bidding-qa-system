@@ -57,7 +57,10 @@
 }
 
 @theme inline {
-  --color-base: var(--background);
+  /* 页面底色令牌命名 canvas（**不能叫 base**）：Tailwind v4 会把 --color-base 同时
+     编译成 text-base 的「文字颜色」，与内置字号关键字 base 撞名，导致所有 text-base
+     元素文字变成页面底色（近白）而看不见。改名 canvas 后 text-base 只表示字号。 */
+  --color-canvas: var(--background);
   --color-panel: var(--c-panel);
   --color-panel-2: var(--c-panel-2);
   --color-line: var(--c-line);

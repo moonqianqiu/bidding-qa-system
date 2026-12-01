@@ -4,7 +4,7 @@
 // 数据轮询 useConsoleData（features/console）、「不可用」剥离与格式化 format.ts、
 // 管理员动作区组件 features/console/{UserAdmin,GuestToggle,ConversationAdmin}。
 // 30s 自动刷新 + 手动 ↻；403（非 admin）→ 页内提示态。
-// 全语义 token（bg-base/bg-panel/border-line/text-fg…）——不硬编码 zinc（eval 页反例）。
+// 全语义 token（bg-canvas/bg-panel/border-line/text-fg…）——不硬编码 zinc（eval 页反例）。
 
 import { useI18n } from "@/lib/i18n";
 import { useConsoleData } from "@/features/console/useConsoleData";

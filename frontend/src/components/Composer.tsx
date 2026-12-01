@@ -95,7 +95,7 @@ export default function Composer({
   const attachFull = attachments.length + fileAttachments.length >= attachLimit;
 
   return (
-    <div className="border-t border-line bg-base/85 px-3 py-3 backdrop-blur-md">
+    <div className="border-t border-line bg-canvas/85 px-3 py-3 backdrop-blur-md">
       <div className="mx-auto max-w-3xl">
         {(preparing || attachments.length > 0 || fileAttachments.length > 0) && (
           <div className="mb-2 flex flex-wrap items-center gap-1.5 px-1 text-[11px]">
@@ -252,16 +252,14 @@ function FileChip({
   onRange: (id: string, range: string) => void;
   onRangeText: (id: string, range: string) => void;
 }) {
-  const used = file.pagesUsed ?? [];
-  const pages = used.length > 1 ? `${used[0]}-${used[used.length - 1]}` : `${used[0] ?? ""}`;
-  const isFullText = file.pagesTotal === 1 && used[0] === 1;
   const reason = file.reason === "unsupported_type" ? t.fileUnsupported
     : file.reason === "too_large" ? t.fileTooLarge
     : file.reason === "scanned_pdf" || file.reason === "no_text" ? t.fileScanned
     : t.fileError;
   const warn = file.status === "error" || file.status === "needs_range";
+  const unitLabel = file.unit === "block" ? t.fileBlocks : t.filePages;
   const canIngest = showIngest
-    && (file.status === "error" || file.status === "needs_range" || file.truncated);
+    && (file.status === "error" || file.status === "needs_range" || file.selectByQuery);
   return (
     <span
       title={file.error || file.name}
@@ -274,8 +272,8 @@ function FileChip({
       {file.status === "parsing" && <span className="text-faint">{t.fileParsing}</span>}
       {file.status === "ready" && (
         <span className="text-faint">
-          {file.truncated && <span className="text-danger">{t.fileTruncated} </span>}
-          {t.filePages}: {isFullText ? t.fileFullText : `${pages}/${file.pagesTotal}`}
+          {file.pagesTotal} {unitLabel}
+          {file.selectByQuery ? ` · ${t.fileSelectByQuery}` : ""}
           {file.ocrPages?.length ? ` · ${t.fileOcrPages} ${file.ocrPages.length}` : ""}
           {file.ocrSkipped?.length ? ` · ${t.fileOcrSkipped} ${file.ocrSkipped.length}` : ""}
         </span>

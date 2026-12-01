@@ -39,8 +39,8 @@ export function useFileAttachments(limits?: FileLimits) {
       const b64 = await fileToBase64(file);
       const r = await postFileParse(b64, file.name, pageRange || undefined);
       patch(id, {
-        status: "ready", ref: r.file_ref, pagesUsed: r.pages_used,
-        pagesTotal: r.pages_total, truncated: r.truncated,
+        status: "ready", ref: r.file_ref, unit: r.unit,
+        pagesTotal: r.pages_total, selectByQuery: r.select_by_query,
         ocrPages: r.ocr_pages, ocrSkipped: r.ocr_skipped_pages,
       });
     } catch (err) {

@@ -427,7 +427,7 @@ export default function EvalPage() {
   }, [runs]);
 
   return (
-    <main className="scroll-slim mx-auto min-h-full max-w-6xl overflow-y-auto bg-base px-6 py-6 text-fg">
+    <main className="scroll-slim mx-auto min-h-full max-w-6xl overflow-y-auto bg-canvas px-6 py-6 text-fg">
       <PageHeader icon="flask" title={t.evalTitle} subtitle={t.evalSub} backLabel={t.dashBack} />
 
       {closed && (
