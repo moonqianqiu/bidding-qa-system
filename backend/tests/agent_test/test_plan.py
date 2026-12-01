@@ -130,6 +130,29 @@ def test_should_plan_kwargs_have_defaults() -> None:
                        has_image=True, history_turns=0) is True
 
 
+# ── 对抗集（2026-12-01）：比较 / 时序 / 多维信号 ──
+@pytest.mark.parametrize("question", [
+    "合肥和芜湖哪个地区中标项目多",           # 比较（无「对比」二字）
+    "安徽省与江苏省的中标金额谁更高",         # 比较（谁更）
+    "先查2025年安徽空调项目数量，再给出金额最高的前三个项目",  # 时序两步
+    "从地区和标的物两个维度看中标情况",       # 多维分解
+    "帮我分析2023到2025年安徽不同标的物的中标金额变化，以及背后原因",  # 时间跨度+数据
+    "分别统计各省空调采购项目的数量分布，并列出中标金额最高的前三个项目",  # 分别+并列出
+])
+def test_should_plan_new_signals(question: str) -> None:
+    assert should_plan(question) is True
+
+
+# ── 对抗集误报抑制：单工具可收口的问法不该规划 ──
+@pytest.mark.parametrize("question", [
+    "2023年安徽省中标金额最高的5个项目是哪些？分别多少？",  # 「分别」伪信号：单次 SQL
+    "中标通知书发出后对招标人和中标人有什么法律效力？投标人放弃中标又该如何处理？",  # 两问号，单次检索
+    "请审查这段招标资格条款是否合规：1. 投标人须在本市设有分支机构；2. 投标保证金为采购预算金额的 5%",  # 合规单工具
+])
+def test_should_plan_suppressed_for_single_tool(question: str) -> None:
+    assert should_plan(question) is False
+
+
 # ── build_plan 解析 ──
 class PlanChat:
     """单脚本 chat 桩（只被 build_plan 调用）。"""

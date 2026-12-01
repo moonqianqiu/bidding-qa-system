@@ -22,9 +22,29 @@ MIN_QUESTION_CHARS = 8    # 过短问题不规划（含澄清补充的短语）
 FOLLOWUP_MAX_CHARS = 16   # 有历史时，短追问（指代性补充）不规划
 PLAN_LENGTH_CHARS = 40    # 长复合问题直接规划
 
-_QUESTION_MARK_RE = re.compile(r"[？？?]")
-# 协调词（spec 口径）：分别/对比/并且/以及/同时/分别列出（「分别」已覆盖）
-_COORD_RE = re.compile(r"分别|对比|并且|以及|同时")
+# 比较意图（2026-12-01 对抗集实测：原只认「对比」二字，"谁更高/哪个多/谁多"全漏）
+_COMPARE_RE = re.compile(
+    r"对比|比较|相比|谁更|哪个更|哪家更|谁多|谁少|谁高|谁低|"
+    r"哪个.{0,10}(?:多|少|高|低|大|小)|哪家.{0,10}(?:多|少|高|低|大|小)|"
+    r"和.{1,20}(?:比|对比)|与.{1,20}(?:比|对比)"
+)
+# 时序 / 并列动作（先查 A 再给 B、并列出…）——两种取数，规划有帮助
+_SEQUENCE_RE = re.compile(r"先.{1,60}?(?:再|然后|接着)|并(?:列出|给出|统计|说明|提供|附上)")
+# 多维分解（从 X 和 Y 两个维度）
+_DIMENSION_RE = re.compile(r"两个维度|多个维度|各维度|从.{1,12}维度")
+# 分布 × 排名 = 两组取数（各地市规模 + 前五）；单看「分布」不触发
+_DISTRIBUTION_RE = re.compile(r"各地|各省|各市|各区|各地区|按地区|分布|各个")
+_RANKING_RE = re.compile(r"排名|排行|前[一二三四五六七八九十\d]+|top\s*\d*", re.IGNORECASE)
+# 双时间点（分别统计 2024 和 2025）与时间跨度（2023 到 2025）
+_TWO_YEAR_RE = re.compile(r"\d{4}\s*年.{0,30}\d{4}\s*年")
+_YEAR_RANGE_RE = re.compile(r"\d{4}\s*[到至~\-—]\s*\d{4}")
+# 数据类意图：长度规则不再无条件触发（法规长问句不该规划）
+_DATA_INTENT_RE = re.compile(
+    r"多少|数量|金额|总额|均价|平均|趋势|分布|排名|几个|几家|占比|比例|规模",
+    re.IGNORECASE,
+)
+# 合规审查是单工具收口：条款再多也只调一次 check_compliance → 不规划
+_COMPLIANCE_RE = re.compile(r"审查|是否合规|合规性|资格条款|招标条款")
 
 _PLAN_SYSTEM = (
     "你是招投标问答的取数规划器。针对【问题】给出 1-3 步取数计划：每步一个动作、"
@@ -51,11 +71,25 @@ def should_plan(question: str, *, has_image: bool = False,
         return False
     if history_turns > 0 and len(q) < FOLLOWUP_MAX_CHARS:
         return False
-    if len(q) >= PLAN_LENGTH_CHARS:
+    # 合规审查单工具收口（条款再多也只调一次）→ 零规划调用
+    if _COMPLIANCE_RE.search(q):
+        return False
+    # 强信号：比较 / 时序并列 / 多维分解
+    if _COMPARE_RE.search(q) or _SEQUENCE_RE.search(q) or _DIMENSION_RE.search(q):
         return True
-    if len(_QUESTION_MARK_RE.findall(q)) >= 2:
+    # 分布 + 排名 = 两组取数
+    if _DISTRIBUTION_RE.search(q) and _RANKING_RE.search(q):
         return True
-    if _COORD_RE.search(q):
+    # 多年跨度 + 数据意图（趋势类）
+    if _YEAR_RANGE_RE.search(q) and _DATA_INTENT_RE.search(q):
+        return True
+    # 「分别」只在真有多组对象时才算：双年份 / 顿号列举 / 并列动作 / 和·与 连接双对象
+    # （原实现见「分别」即规划，把「前5个是哪些？分别多少？」这种单次 SQL 也误报）
+    if "分别" in q and (_TWO_YEAR_RE.search(q) or "、" in q
+                        or _SEQUENCE_RE.search(q) or "和" in q or "与" in q):
+        return True
+    # 长问句只在含数据意图时规划（原无条件：法规长问句也被规划）
+    if len(q) >= PLAN_LENGTH_CHARS and _DATA_INTENT_RE.search(q):
         return True
     return q.count("、") >= 1 and len(q) >= 20
 

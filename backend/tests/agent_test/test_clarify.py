@@ -37,6 +37,28 @@ def test_qualifier_breakdown() -> None:
     assert not any(q2.values())
 
 
+# ── P2 口径（2026-12-01 拍板）：有排序对象 → 直接答；纯统计量+无限定 → 追问 ──
+@pytest.mark.parametrize("question", [
+    "项目金额的中位数是多少",     # 统计量词曾被当标的物（对抗集唯一实漏）
+    "中标金额的平均值是多少",
+    "采购总额是多少",
+])
+def test_statistic_without_scope_triggers(question: str) -> None:
+    assert is_underqualified(question) is True
+
+
+@pytest.mark.parametrize("question", [
+    "中标金额最高的项目是哪个",     # 排序对象=项目，全局 TopN 可答
+    "哪个项目金额最大",
+    "排名第一的供应商是谁",
+    "中标金额最少的是哪个",
+    "哪家供应商中标项目最多",
+    "中标金额最高的前3个项目是哪些？",  # 与黄金 ag-007 同口径
+])
+def test_ranking_with_target_is_answered(question: str) -> None:
+    assert is_underqualified(question) is False
+
+
 # ── 词表收口（C1 检查点拍板）：clarify 地区词表与 ingest/regions 同源 ──
 def test_region_vocabulary_is_single_source() -> None:
     """34 省级行政区逐一可被 clarify 地区判据匹配，且判据直接消费 regions.PROVINCES
