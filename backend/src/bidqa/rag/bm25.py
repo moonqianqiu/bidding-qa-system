@@ -10,7 +10,7 @@
 不依赖任何外部 API。
 
 avgdl 口径：全集合平均词元数（dl 与 tokenize 同口径）。全量 ingest 时=本批均值
-（即集合均值）；增量 ingest 会使 avgdl 漂移——跑一次通道重算归位（部署手册
+（即集合均值）；增量 ingest 会使 avgdl 漂移——跑一次通道重算归位（06_部署与运维手册
 §3 数据面命令，纯本地 CPU、零 API 调用），见 embed_store.ingest_chunks docstring。
 """
 
@@ -64,7 +64,7 @@ def sparse_bm25_doc(text: str, avgdl: float,
     """文档侧：文本 → 烘焙 BM25 权重的稳定索引稀疏向量（ingest 入库用）。
 
     dl = 词元总数（与 tokenize 同口径）；同输入恒等输出（幂等——通道重算脚本
-    可重复执行，重算口径见 docs/部署手册 §3）。
+    可重复执行，重算口径见 docs/06_部署与运维手册 §3）。
     """
     tokens = tokenize(text)
     tf = _term_frequencies(tokens)

@@ -19,7 +19,7 @@ else
 fi
 
 # ── 2) Temurin JRE 21（Neo4j 运行时；Neo4j 只需 JRE）──
-# 下载产物名为 jre21.zip、落盘 services/jdk21（start.sh 探测序首位、部署手册口径）——
+# 下载产物名为 jre21.zip、落盘 services/jdk21（start.sh 探测序首位、06_部署与运维手册口径）——
 # 审计 P0-8：曾守卫 jre21.zip 却解压从不存在的 jdk21.zip、落盘 services/jdk，全新部署必挂。
 if [ ! -f services/jdk21/bin/java.exe ]; then
   [ -s "$DL/jre21.zip" ] || fail "services/downloads/jre21.zip 不存在"

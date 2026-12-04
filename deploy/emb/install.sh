@@ -3,7 +3,7 @@
 #
 # 依赖钉死的理由：transformers 5.x 删了 `transformers.modeling_attn_mask_utils`，
 # FlagEmbedding 1.4.2 import 即崩；huggingface-hub / datasets / sentence-transformers
-# 随之成组对齐（见 docs/部署手册.md §3.1）。
+# 随之成组对齐（见 docs/06_部署与运维手册.md §3.1）。
 set -euo pipefail
 BASE="${EMB_BASE:-$HOME/group_4/z/emb}"
 export PIP_INDEX_URL="${PIP_INDEX_URL:-https://mirrors.aliyun.com/pypi/simple/}"

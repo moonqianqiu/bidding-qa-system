@@ -2,7 +2,7 @@
 
 > 目的：让 bge-m3 的**学习型稀疏**真正交付（第三方 `/embeddings` 端点普遍不返回 `sparse_embedding`），
 > 使检索的三条向量通道（dense / sparse / sparse_bm25）全量可用。设计口径见 `docs/01` §4.1，
-> 运维步骤见 `docs/部署手册.md` §3.1。
+> 运维步骤见 `docs/06_部署与运维手册.md` §3.1。
 >
 > **2026-12-01 起当前部署 = 本机 Windows CPU + ONNX Runtime int8**（远端 SLali L20 到期下线）。
 > 两种实现响应形状完全一致，客户端无需区分：

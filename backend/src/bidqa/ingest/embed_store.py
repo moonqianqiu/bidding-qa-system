@@ -17,7 +17,7 @@ BM25 文档权重（tf 饱和 k1=1.5 + 长度归一 b=0.5，NIGHT-062），查�
 
 avgdl 口径与漂移治理：norm 依赖**全集合**平均词元数。全量 ingest=本批均值
 （即集合均值，精确）；增量 ingest 用本批均值近似、会使 avgdl 漂移——增量后跑
-一次通道重算归位（docs/部署手册 §3 数据面命令，scroll 全集合 payload 重分词
+一次通道重算归位（docs/06_部署与运维手册 §3 数据面命令，scroll 全集合 payload 重分词
 重烘焙，纯本地 CPU、零 API 调用）。
 """
 
@@ -61,7 +61,7 @@ def ingest_chunks(repo: QdrantRepo, chunks: list[Chunk],
 
     encode = [encode_text(c) for c in valid]
     # avgdl：本批平均词元数（全量 ingest=集合均值；增量批次=近似，漂移后跑通道
-    # 重算归位——docs/部署手册 §3；见模块 docstring「avgdl 口径与漂移治理」）。
+    # 重算归位——docs/06_部署与运维手册 §3；见模块 docstring「avgdl 口径与漂移治理」）。
     dl_list = [len(tokenize(s)) for s in encode]
     avgdl = (sum(dl_list) / len(dl_list)) if dl_list else 0.0
     use_dense = embedding is not None and bool(valid)

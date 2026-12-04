@@ -1,6 +1,6 @@
 """OpenTelemetry span 埋点收口（WP3；docs/01 §6 可观测性段）。
 
-设计（对接说明见 docs/部署手册「接 Langfuse/Jaeger」）：
+设计（对接说明见 docs/06_部署与运维手册「接 Langfuse/Jaeger」）：
 - 默认零开销 no-op：仅当 OTEL_EXPORTER_OTLP_ENDPOINT 非空才初始化 TracerProvider
   并设为全局；未配置时 span() 走 API 的 NoOpTracer（NonRecordingSpan），不改全局
   provider、不起线程、不产生网络与序列化开销。模块导入期只拉 opentelemetry API
