@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from typing import Any
 
@@ -20,9 +21,9 @@ class JudgeFingerprintError(RuntimeError):
 
 
 def _fingerprint(base_url: str, api_key: str, model: str) -> tuple[str, str, str]:
-    key = api_key
-    masked = key[:6] + "…" + key[-4:] if len(key) > 12 else key
-    return base_url.rstrip("/"), masked, model
+    """凭据只存不可逆摘要：短 key 此前会原样回显（如 `sk-abc`），日志/错误体泄露。"""
+    digest = hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:12] if api_key else ""
+    return base_url.rstrip("/"), f"sha256:{digest}" if digest else "", model
 
 
 def chat_fingerprint(settings: Any) -> tuple[str, str, str]:

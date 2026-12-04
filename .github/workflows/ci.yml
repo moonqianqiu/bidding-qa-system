@@ -14,6 +14,26 @@ jobs:
       CHAT_API_KEY: ci-dummy
       CHAT_MODEL: ci-dummy
       QDRANT_URL: http://127.0.0.1:6333
+      # P2-8：真实 PG 集成用例不再全 skip；Neo4j 仍无服务（对应用例 skip）
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: bidqa
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: bidqa
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d bidqa"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     defaults:
       run:
         working-directory: backend
@@ -25,7 +45,7 @@ jobs:
           python-version: "3.14"
       - name: 安装依赖
         run: uv sync
-      - name: 后端测试（PG/Neo4j 无服务时集成用例自动 skip）
+      - name: 后端测试（PG service 已就绪；Neo4j 无服务时对应用例自动 skip）
         run: |
           set +e
           uv run --with pytest-timeout pytest -q --timeout=120 > /tmp/pytest.log 2>&1

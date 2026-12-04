@@ -43,9 +43,12 @@ _DIM_PROMPTS = {
 
 def _cache_path(fingerprint: tuple[str, str, str]) -> Path:
     endpoint, key, model = fingerprint
-    safe = endpoint.replace("://", "_").replace("/", "_").replace(":", "_")
+    safe = "".join(c if c.isalnum() or c in "_-" else "_" for c in endpoint)[:120]
+    # 模型名同样落文件名：只留白名单字符并追加摘要，防 `../` 或超长名逃出/撑爆目录
+    model_safe = "".join(c if c.isalnum() or c in "_-" else "_" for c in model)[:80]
+    model_digest = hashlib.sha256(model.encode("utf-8")).hexdigest()[:8]
     JUDGE_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    return JUDGE_CACHE_DIR / f"{safe}_{model}.json"
+    return JUDGE_CACHE_DIR / f"{safe or 'endpoint'}_{model_safe or 'model'}_{model_digest}.json"
 
 
 def _load_cache(fingerprint: tuple[str, str, str]) -> dict:

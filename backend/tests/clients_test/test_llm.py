@@ -49,6 +49,31 @@ def test_chat_raw_passthrough():
 
 
 @respx.mock
+def test_missing_choices_degrades_not_keyerror():
+    """P2-2：上游漏 choices/空数组 → 5031 降级，不允许 KeyError/IndexError 穿透成 500。"""
+    respx.post(f"{BASE}/chat/completions").mock(side_effect=[
+        httpx.Response(200, json={"id": "x"}),
+        httpx.Response(200, json={"choices": []}),
+    ])
+    client = ChatClient(BASE, "sk", "m")
+    with pytest.raises(DataSourceError, match="choices"):
+        client.chat(MESSAGES)
+    with pytest.raises(DataSourceError, match="choices"):
+        client.chat_tools(MESSAGES, [])
+
+
+@respx.mock
+def test_stream_skips_usage_only_chunks():
+    """P2-2：流式块无 choices（如纯 usage）跳过，不误判故障也不影响正文。"""
+    respx.post(f"{BASE}/chat/completions").mock(return_value=sse_lines(
+        {"choices": [{"delta": {"content": "好"}}]},
+        {"usage": {"total_tokens": 3}},
+    ))
+    client = ChatClient(BASE, "sk", "m")
+    assert list(client.chat_stream(MESSAGES)) == ["好"]
+
+
+@respx.mock
 def test_500_raises_source_error():
     respx.post(f"{BASE}/chat/completions").mock(return_value=httpx.Response(500, json={}))
     client = ChatClient(BASE, "sk", "m")

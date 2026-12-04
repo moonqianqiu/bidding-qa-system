@@ -18,7 +18,25 @@ from bidqa.obs.tracing import set_attr, span
 
 logger = logging.getLogger("bidqa.application.chat.history")
 
-HISTORY_TURNS = 6  # 进上下文的最近轮数（摘要之外的滚动窗口）
+HISTORY_TURNS = 6  # 进上下文的最近轮数（一轮 = user + assistant 两条消息）
+HISTORY_MESSAGES = HISTORY_TURNS * 2  # 切片单位是 item，必须 ×2，否则只给模型 3 轮
+
+# P2-6：同一会话的「读 items → 追加 → 写回」必须串行，否则两个标签页同时发问
+# 会各自基于旧快照写回，后写者覆盖前者的问答对。单进程 workers=1，进程内锁即可。
+_CONV_LOCKS: dict[str, threading.Lock] = {}
+_CONV_LOCKS_GUARD = threading.Lock()
+_CONV_LOCKS_MAX = 1024
+
+
+def _conversation_lock(conv_id: str) -> threading.Lock:
+    with _CONV_LOCKS_GUARD:
+        lock = _CONV_LOCKS.get(conv_id)
+        if lock is None:
+            while len(_CONV_LOCKS) >= _CONV_LOCKS_MAX:
+                _CONV_LOCKS.pop(next(iter(_CONV_LOCKS)), None)
+            lock = threading.Lock()
+            _CONV_LOCKS[conv_id] = lock
+        return lock
 
 CONV_SCHEMA_V = 2  # v2：assistant item 附 done 收尾结构+ts（刷新后回放来源/工具/图表）；v1 旧行读取兼容
 
@@ -83,7 +101,7 @@ def load_history(store: Any, conversation_id: str | None,
     # 显式投影二元：v2 item 携带的 done/ts 只服务前端回放，不进模型上下文
     items = [{"role": m["role"], "content": m.get("content", "")}
              for m in messages.get("items", [])
-             if m.get("role") in ("user", "assistant")][-HISTORY_TURNS:]
+             if m.get("role") in ("user", "assistant")][-HISTORY_MESSAGES:]
     return conversation_id, items, str(messages.get("summary", "") or "")
 
 
@@ -106,21 +124,22 @@ def persist_result(store: Any, conversation_id: str | None, question: str,
         conv_id = conversation_id or str(uuid.uuid4())
         items: list[dict] = []
         try:
-            row = store.get_conversation(conv_id)
-            items = (row.get("messages") or {}).get("items", []) if row else []
-            title = title_of(row, question)
-            if replace_last:
-                items = replace_last_answer(items, question, result.answer)[-200:]
-            else:
-                items = append_exchange(items, question, result.answer)[-200:]
-            if done is not None and items and items[-1].get("role") == "assistant":
-                items[-1] = {**items[-1], "done": done, "ts": int(time.time() * 1000)}
-            store.upsert_conversation(
-                conv_id, title,
-                {"schema_v": CONV_SCHEMA_V, "items": items,
-                 "summary": prior_summary}, provider, user_id=user_id,
-                machine_domain=machine_domain)
-            result.conversation_id = conv_id
+            with _conversation_lock(conv_id):
+                row = store.get_conversation(conv_id)
+                items = (row.get("messages") or {}).get("items", []) if row else []
+                title = title_of(row, question)
+                if replace_last:
+                    items = replace_last_answer(items, question, result.answer)[-200:]
+                else:
+                    items = append_exchange(items, question, result.answer)[-200:]
+                if done is not None and items and items[-1].get("role") == "assistant":
+                    items[-1] = {**items[-1], "done": done, "ts": int(time.time() * 1000)}
+                store.upsert_conversation(
+                    conv_id, title,
+                    {"schema_v": CONV_SCHEMA_V, "items": items,
+                     "summary": prior_summary}, provider, user_id=user_id,
+                    machine_domain=machine_domain)
+                result.conversation_id = conv_id
         except Exception as exc:
             # 落库失败不再纯静默：类型+简述进日志（脱敏原则：只记结构性错误信息）
             logger.warning("会话落库失败 conv=%s: %s: %s",
@@ -145,14 +164,15 @@ def compress_after_done(store: Any, conv_id: str, chat: Any, question: str,
             chat, append_exchange(history_items, question, result.answer),
             prior_summary=prior_summary, conversation_id=conv_id)
         if summary:
-            row2 = store.get_conversation(conv_id)
-            items2 = (row2.get("messages") or {}).get("items", [])
-            store.upsert_conversation(conv_id, title_of(row2, question),
-                                      {"schema_v": CONV_SCHEMA_V, "items": items2,
-                                       "summary": summary},
-                                      str(row2.get("provider", "") or ""),
-                                      user_id=user_id,
-                                      machine_domain=machine_domain)
+            with _conversation_lock(conv_id):
+                row2 = store.get_conversation(conv_id)
+                items2 = (row2.get("messages") or {}).get("items", [])
+                store.upsert_conversation(conv_id, title_of(row2, question),
+                                          {"schema_v": CONV_SCHEMA_V, "items": items2,
+                                           "summary": summary},
+                                          str(row2.get("provider", "") or ""),
+                                          user_id=user_id,
+                                          machine_domain=machine_domain)
     except Exception as exc:  # 压缩失败不影响问答，但要在日志留痕（v2.2：不再全静默）
         logger.warning("会话压缩失败 conv=%s: %s: %s", conv_id,
                        type(exc).__name__, str(exc)[:120])
@@ -202,7 +222,7 @@ class GuestHistory:
         with self._lock:
             now = time.monotonic()
             ts, items = self._data.get(conv_id, (now, []))
-            items = append_exchange(items, question, answer)[-HISTORY_TURNS:]
+            items = append_exchange(items, question, answer)[-HISTORY_MESSAGES:]
             self._data[conv_id] = (now, items)
             if len(self._data) > self.MAX_CONVERSATIONS:  # 有界防泄漏：丢最旧一半
                 for key in sorted(self._data, key=lambda k: self._data[k][0])[
@@ -217,7 +237,7 @@ class GuestHistory:
             entry = self._data.get(conv_id)
             if entry is None:
                 return
-            items = replace_last_answer(entry[1], question, answer)[-HISTORY_TURNS:]
+            items = replace_last_answer(entry[1], question, answer)[-HISTORY_MESSAGES:]
             self._data[conv_id] = (time.monotonic(), items)
 
     def clear(self) -> None:

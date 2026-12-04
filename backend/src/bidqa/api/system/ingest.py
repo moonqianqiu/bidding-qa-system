@@ -55,7 +55,8 @@ class IngestJobRequest(BaseModel):
     clear: bool = False
     confirm_destructive: bool = False
     normalize: bool = False
-    mapping_from_job: str | None = Field(default=None, max_length=64)  # 用预览任务的映射
+    mapping_from_job: str | None = Field(default=None, max_length=12,
+                                         pattern=r"^[0-9a-f]{12}$")  # 用预览任务的映射
     mapping_base64: str | None = Field(default=None)                   # 上传修正后的映射 JSON
 
 

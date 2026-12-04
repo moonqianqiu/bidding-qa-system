@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from collections import OrderedDict
 from typing import Any
@@ -26,21 +27,24 @@ class WebCache:
 
     def __init__(self) -> None:
         self._data: OrderedDict[tuple, tuple[float, Any]] = OrderedDict()
+        self._lock = threading.Lock()
 
     def get(self, key: tuple) -> Any | None:
-        if key in self._data:
-            ts, value = self._data[key]
-            if time.monotonic() - ts <= self.TTL:
-                self._data.move_to_end(key)
-                return value
-            self._data.pop(key)
-        return None
+        with self._lock:
+            if key in self._data:
+                ts, value = self._data[key]
+                if time.monotonic() - ts <= self.TTL:
+                    self._data.move_to_end(key)
+                    return value
+                self._data.pop(key)
+            return None
 
     def put(self, key: tuple, value: Any) -> None:
-        self._data[key] = (time.monotonic(), value)
-        self._data.move_to_end(key)
-        while len(self._data) > self.SIZE:
-            self._data.popitem(last=False)
+        with self._lock:
+            self._data[key] = (time.monotonic(), value)
+            self._data.move_to_end(key)
+            while len(self._data) > self.SIZE:
+                self._data.popitem(last=False)
 
 
 _shared_cache = WebCache()

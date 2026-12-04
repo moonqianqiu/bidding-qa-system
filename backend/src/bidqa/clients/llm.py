@@ -19,6 +19,17 @@ from bidqa.clients.siliconflow import DataSourceError, _post_with_retry
 logger = logging.getLogger("bidqa.clients.llm")
 
 
+def _first_choice(data: dict, *, required: bool = True) -> dict | None:
+    """取 choices[0] 的唯一入口：非流式缺字段/空数组按数据源降级（5031）；
+    流式允许 usage-only 等无 choices 的块（required=False → 跳过），不误判成故障。"""
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        if required:
+            raise DataSourceError("chat", "上游响应缺少 choices[0]")
+        return None
+    return choices[0]
+
+
 class ChatClient:
     def __init__(self, base_url: str, api_key: str, model: str, timeout: float = 120.0,
                  max_tokens: int | None = None,
@@ -51,7 +62,9 @@ class ChatClient:
                             "temperature": temperature}),
             source="chat",
         )
-        return data["choices"][0]["message"]["content"] or ""
+        choice = _first_choice(data)
+        assert choice is not None  # required=True 时不会返回 None；帮类型检查窄化
+        return choice.get("message", {}).get("content") or ""
 
     def chat_raw(self, payload: dict) -> dict:
         """评测/调试用：原样透传 payload，返回完整响应 JSON。"""
@@ -67,7 +80,9 @@ class ChatClient:
                             "temperature": temperature}),
             source="chat",
         )
-        return data["choices"][0]["message"]
+        choice = _first_choice(data)
+        assert choice is not None  # required=True 时不会返回 None；帮类型检查窄化
+        return choice.get("message") or {}
 
     def chat_stream_round(self, messages: list[dict], tools: list[dict],
                           temperature: float = 0.3) -> Iterator[tuple[str, Any]]:
@@ -78,7 +93,10 @@ class ChatClient:
         payload = {"model": self.model, "messages": messages, "tools": tools,
                    "temperature": temperature}
         for data in self._stream_chunks(payload):
-            delta = (data.get("choices") or [{}])[0].get("delta", {})
+            choice = _first_choice(data, required=False)
+            if choice is None:
+                continue
+            delta = choice.get("delta", {})
             if delta.get("content"):
                 yield ("content", delta["content"])
             for tc in delta.get("tool_calls") or []:
@@ -111,7 +129,10 @@ class ChatClient:
         """正文增量（跳过 reasoning_content）。"""
         for chunk in self._stream_chunks({"model": self.model, "messages": messages,
                                          "temperature": temperature}):
-            delta = chunk["choices"][0].get("delta", {})
+            choice = _first_choice(chunk, required=False)
+            if choice is None:
+                continue
+            delta = choice.get("delta", {})
             content = delta.get("content")
             if content:
                 yield content

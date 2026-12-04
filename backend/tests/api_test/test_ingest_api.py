@@ -108,6 +108,33 @@ def test_mapping_base64_not_persisted_or_public(monkeypatch, tmp_path) -> None:
     assert big not in saved
 
 
+def test_get_returns_snapshot_not_live_reference(monkeypatch) -> None:
+    """P2-5：get()/list_jobs() 返回快照，调用方改写不污染内部作业状态。"""
+    monkeypatch.setattr(jm, "_execute_job", _fake_exec)
+    mgr = jm.get_manager()
+    job = mgr.submit("db", "a.xlsx", b"x", dry_run=True, params={})
+    snap = mgr.get(job["id"])
+    assert snap is not None
+    snap["status"] = "hacked"
+    snap["progress"]["phase"] = "hacked"
+    snap["artifacts"].append("hacked")
+    again = mgr.get(job["id"])
+    assert again is not None
+    assert again["status"] != "hacked"
+    assert again["progress"]["phase"] != "hacked"
+    assert "hacked" not in again["artifacts"]
+    listed = mgr.list_jobs()
+    assert listed and all(j["status"] != "hacked" for j in listed)
+    _wait(lambda: mgr.get(job["id"]), lambda j: j and j["status"] in (jm.SUCCEEDED, jm.FAILED))
+
+
+def test_mapping_from_job_rejects_traversal() -> None:
+    """P2-9：mapping_from_job 只接受 12 位小写 hex，路径不得逃出 uploads 根。"""
+    assert jm._artifact_mapping_path("../../etc/passwd") is None
+    assert jm._artifact_mapping_path("..%2f..%2fetc") is None
+    assert jm._artifact_mapping_path("a" * 12) is None  # 合法形状但产物不存在
+
+
 # ── HTTP 契约 ──
 def make_client(settings_factory, **extra):
     return TestClient(create_app(settings_factory(**extra)))

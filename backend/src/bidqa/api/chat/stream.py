@@ -32,6 +32,11 @@ from bidqa.errors import EC_NOT_FOUND, EC_SOURCE_DEGRADED, EC_VALIDATION, error_
 
 router = APIRouter()
 
+# P2-7：每个请求起一个守护线程，此前没有全局并发上限；大量长回答会把线程/上游
+# 连接打满。单进程 workers=1，进程内信号量即全局闸门；满则立即 429 不排队。
+CHAT_MAX_CONCURRENT = 8
+_CHAT_SLOTS = threading.BoundedSemaphore(CHAT_MAX_CONCURRENT)
+
 
 def _guard(payload: ChatStreamRequest, request: Request, settings: Any, note) -> tuple[Any, Any]:
     """前置闸门（顺序即契约）：429 限流 → 4091 幂等 → 游客锁档 → 5031 可用性 → 4041 归属。
@@ -109,6 +114,9 @@ def chat_stream(payload: ChatStreamRequest, request: Request,
         return guard_error
     from bidqa.application.chat.worker import ChatJob, ChatJobError, run_chat_job
 
+    if not _CHAT_SLOTS.acquire(blocking=False):
+        _note(429)
+        return rate_limited_429(1)
     _note(200)
     channel = SseChannel()
     trace_id = uuid.uuid4().hex[:12]  # 先于 job 生成：落库收尾结构与 SSE done 共用同一 id
@@ -137,16 +145,23 @@ def chat_stream(payload: ChatStreamRequest, request: Request,
     def deliver() -> None:
         """工作线程：编排 → _result；编排已内置降级，此层只兜 ChatJobError。"""
         try:
-            outcome = run_chat_job(job, channel.emit)
-        except ChatJobError as exc:
-            channel.emit("_error", {"error_code": EC_SOURCE_DEGRADED,
-                                    "message": safe_error(exc)})
-            return
-        channel.emit("_result", outcome)
-        if outcome.compress is not None:
-            outcome.compress()  # C7 压缩：收尾事件已入队，5s 限时逻辑在 history 层
+            try:
+                outcome = run_chat_job(job, channel.emit)
+            except ChatJobError as exc:
+                channel.emit("_error", {"error_code": EC_SOURCE_DEGRADED,
+                                        "message": safe_error(exc)})
+                return
+            channel.emit("_result", outcome)
+            if outcome.compress is not None:
+                outcome.compress()  # C7 压缩：收尾事件已入队，5s 限时逻辑在 history 层
+        finally:
+            _CHAT_SLOTS.release()  # 任何退出路径都归还并发槽
 
-    threading.Thread(target=deliver, daemon=True, name="sse-worker").start()
+    try:
+        threading.Thread(target=deliver, daemon=True, name="sse-worker").start()
+    except Exception:
+        _CHAT_SLOTS.release()
+        raise
 
     def build_done_event(outcome: Any, elapsed_ms: int) -> dict:
         done = compose_done_event(outcome.result, elapsed_ms=elapsed_ms,

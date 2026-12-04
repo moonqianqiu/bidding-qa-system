@@ -16,10 +16,12 @@ import json
 import logging
 import os
 import queue
+import re
 import shutil
 import threading
 import time
 import uuid
+from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -55,6 +57,21 @@ def _persist_view(job: dict[str, Any]) -> dict[str, Any]:
         return job
     return {**job, "params": {k: v for k, v in params.items() if k != "mapping_base64"}}
 
+
+def _snapshot(job: dict[str, Any]) -> dict[str, Any]:
+    """对外快照：剔除 mapping_base64，并深拷贝可变子树。
+
+    get()/list_jobs() 此前直接返回内存作业对象，API 层拿到活引用；worker 同时改
+    status/progress 时可能读到半更新状态，调用方误改还会污染真实作业。
+    """
+    view = _persist_view(job)
+    return {
+        **view,
+        "params": dict(view.get("params") or {}),
+        "progress": deepcopy(view.get("progress") or {}),
+        "result": deepcopy(view.get("result")),
+        "artifacts": deepcopy(view.get("artifacts") or []),
+    }
 
 
 def _root() -> Path:
@@ -187,13 +204,14 @@ class IngestJobManager:
 
     def get(self, job_id: str) -> dict[str, Any] | None:
         with self._lock:
-            return self._jobs.get(job_id)
+            job = self._jobs.get(job_id)
+            return _snapshot(job) if job is not None else None
 
     def list_jobs(self, limit: int = 50) -> list[dict[str, Any]]:
         with self._lock:
             jobs = sorted(self._jobs.values(),
                           key=lambda j: j.get("created_at") or "", reverse=True)
-        return jobs[:max(1, min(limit, 200))]
+            return [_snapshot(j) for j in jobs[:max(1, min(limit, 200))]]
 
     def cancel(self, job_id: str) -> bool:
         with self._lock:
@@ -346,7 +364,14 @@ def _collect_graph_artifacts(job: dict[str, Any], result: dict[str, Any]) -> Non
 
 
 def _artifact_mapping_path(job_id: str) -> Path | None:
-    p = _uploads_dir() / job_id / "artifacts" / "mapping.json"
+    """预览任务映射产物路径；job_id 必须是 12 位小写 hex（uuid4().hex[:12]），
+    否则 `../` 可把路径带出 uploads 根（P2-9）。"""
+    if not re.fullmatch(r"[0-9a-f]{12}", job_id):
+        return None
+    base = _uploads_dir().resolve()
+    p = (base / job_id / "artifacts" / "mapping.json").resolve()
+    if base not in p.parents:
+        return None
     return p if p.is_file() else None
 
 

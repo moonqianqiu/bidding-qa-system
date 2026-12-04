@@ -30,17 +30,30 @@ router = APIRouter()
 # 口径与「防口令爆破」目标一致；成功登录立即清零，正常用户误输几次不受影响）。
 LOGIN_MAX_FAILS = 5
 LOGIN_FAIL_WINDOW_S = 900.0  # 15 分钟
+LOGIN_FAIL_MAX_USERS = 4096  # 失败表容量上限：随机用户名喷洒不能把进程内存撑爆
 
 _login_fails: dict[str, deque[float]] = {}
 _login_lock = threading.Lock()
 
 
-def _fail_window(username: str) -> deque[float]:
-    """取该用户的有效失败时间戳（顺手淘汰窗口外条目，免长跑膨胀）。"""
+def _fail_window(username: str, *, create: bool = False) -> deque[float] | None:
+    """取该用户的有效失败时间戳（顺手淘汰窗口外条目，免长跑膨胀）。
+
+    读路径（create=False）不建条目：否则任意随机 username 都能让表无界增长；
+    写路径创建后按 LOGIN_FAIL_MAX_USERS 淘汰最早插入的键（只防内存，不追求精确）。"""
     now = time.monotonic()
-    dq = _login_fails.setdefault(username, deque())
+    dq = _login_fails.get(username)
+    if dq is None:
+        if not create:
+            return None
+        while len(_login_fails) >= LOGIN_FAIL_MAX_USERS:
+            _login_fails.pop(next(iter(_login_fails)), None)
+        dq = deque()
+        _login_fails[username] = dq
     while dq and now - dq[0] > LOGIN_FAIL_WINDOW_S:
         dq.popleft()
+    if not dq and not create and username in _login_fails:
+        _login_fails.pop(username, None)  # 窗口全过期：读时顺手回收空条目
     return dq
 
 
@@ -48,14 +61,16 @@ def _too_many_fails(username: str) -> int:
     """超限返回建议重试秒数（0 = 未超限）。"""
     with _login_lock:
         dq = _fail_window(username)
-        if len(dq) < LOGIN_MAX_FAILS:
+        if dq is None or len(dq) < LOGIN_MAX_FAILS:
             return 0
         return max(1, int(LOGIN_FAIL_WINDOW_S - (time.monotonic() - dq[0])))
 
 
 def _record_fail(username: str) -> None:
     with _login_lock:
-        _fail_window(username).append(time.monotonic())
+        dq = _fail_window(username, create=True)
+        assert dq is not None
+        dq.append(time.monotonic())
 
 
 def _clear_fails(username: str) -> None:

@@ -308,6 +308,25 @@ def test_login_lockout_after_repeated_failures(settings_factory, monkeypatch):
     assert other.status_code == 401
 
 
+def test_login_fail_table_does_not_grow_on_unknown_users():
+    """P2-3：随机用户名喷洒只读不建条目，失败表不会无界增长。"""
+    auth_mod._login_fails.clear()
+    for i in range(500):
+        assert auth_mod._too_many_fails(f"ghost-{i}") == 0
+    assert auth_mod._login_fails == {}
+
+
+def test_login_fail_table_is_bounded(monkeypatch):
+    """P2-3：即使持续写入不同用户名，表也封顶 LOGIN_FAIL_MAX_USERS。"""
+    auth_mod._login_fails.clear()
+    monkeypatch.setattr(auth_mod, "LOGIN_FAIL_MAX_USERS", 8)
+    for i in range(50):
+        auth_mod._record_fail(f"spray-{i}")
+    assert len(auth_mod._login_fails) == 8
+    assert "spray-49" in auth_mod._login_fails  # 最新条目保留
+    auth_mod._login_fails.clear()
+
+
 def test_login_success_clears_failure_counter(settings_factory, monkeypatch):
     """成功登录清零：误输几次不该把正常用户锁 15 分钟。"""
     auth_mod._login_fails.clear()

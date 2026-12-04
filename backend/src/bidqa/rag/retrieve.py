@@ -12,6 +12,7 @@ score 口径：hits[*].score 只在精排成功时是 0~1 的 relevance；bm25_f
 from __future__ import annotations
 
 import math
+import threading
 import time
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -82,16 +83,19 @@ class _FIFO:
     def __init__(self, size: int = CACHE_SIZE):
         self.size = size
         self._data: dict = {}
+        self._lock = threading.Lock()
 
     def get(self, key):
-        if key in self._data:
-            return deepcopy(self._data[key])
-        return None
+        with self._lock:
+            if key in self._data:
+                return deepcopy(self._data[key])
+            return None
 
     def put(self, key, value) -> None:
-        self._data[key] = value
-        if len(self._data) > self.size:
-            self._data.pop(next(iter(self._data)))
+        with self._lock:
+            self._data[key] = value
+            if len(self._data) > self.size:
+                self._data.pop(next(iter(self._data)))
 
 
 class Retriever:

@@ -543,6 +543,25 @@ def _armed_stream_client(settings_factory, monkeypatch, ident):
     return TestClient(create_app(settings_factory(USERS_ENABLED="true")))
 
 
+def test_chat_concurrency_gate_returns_429(settings_factory, monkeypatch):
+    """P2-7：并发槽用尽时入口立即 429，不无限起线程。"""
+    from bidqa.auth.identity import Identity
+
+    ident = Identity("user", "22222222-2222-2222-2222-222222222299", "zed", "t-zed")
+    client2 = _armed_stream_client(settings_factory, monkeypatch, ident)
+    held = 0
+    while stream_mod._CHAT_SLOTS.acquire(blocking=False):
+        held += 1
+    try:
+        r = client2.post("/api/chat/stream", json={"message": "问"},
+                         headers={"Authorization": "Bearer t-zed"})
+        assert r.status_code == 429
+        assert r.json()["error_code"] == 4291
+    finally:
+        for _ in range(held):
+            stream_mod._CHAT_SLOTS.release()
+
+
 def test_guest_stream_skips_persist_and_caches_history(settings_factory, monkeypatch):
     """游客语义：不落库（诚实）+ 进程内历史缓存（多轮上下文仍可用，重启即失）。"""
     from bidqa.auth.identity import Identity
@@ -739,6 +758,25 @@ def test_load_history_projects_binary_only():
     _, items1, _ = history_mod.load_history(RowPg(
         {"schema_v": 1, "items": [{"role": "user", "content": "q"}]}), "c1")
     assert items1 == [{"role": "user", "content": "q"}]
+
+
+def test_load_history_window_is_six_turns_not_six_items():
+    """P2-1：HISTORY_TURNS=6 轮 = 12 条 item；曾直接切 [-6:] 只喂 3 轮。"""
+    from bidqa.application.chat import history as hm
+
+    class RowPg:
+        def get_conversation(self, conv_id):
+            items = []
+            for i in range(1, 8):  # 7 轮问答
+                items.append({"role": "user", "content": f"问{i}"})
+                items.append({"role": "assistant", "content": f"答{i}"})
+            return {"id": conv_id, "title": "t",
+                    "messages": {"schema_v": 2, "items": items}}
+
+    _, items, _ = hm.load_history(RowPg(), "c1")
+    assert len(items) == hm.HISTORY_MESSAGES == 12
+    assert items[0] == {"role": "user", "content": "问2"}  # 丢最早一轮，保留最近 6 轮
+    assert items[-1] == {"role": "assistant", "content": "答7"}
 
 
 def test_degrade_answer_persists_with_done(settings_factory, monkeypatch):

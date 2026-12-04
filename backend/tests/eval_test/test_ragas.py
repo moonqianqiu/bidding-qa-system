@@ -21,6 +21,24 @@ class FakeSettings:
     has_judge = True
 
 
+def test_fingerprint_no_short_key_plaintext() -> None:
+    """P2-10：短凭据也不再原样回显（指纹只存 sha256 摘要）。"""
+    from bidqa.eval.judge import _fingerprint
+
+    fp = _fingerprint("https://j.example/v1", "sk-abc", "m")
+    assert "sk-abc" not in fp[1]
+    assert fp[1].startswith("sha256:")
+    assert _fingerprint("https://j.example/v1", "sk-abc", "m") == fp  # 同 key 仍可比对
+
+
+def test_judge_cache_filename_is_sanitized(tmp_path, monkeypatch) -> None:
+    """P2-10：模型名不能把缓存文件带出 judge_cache 目录。"""
+    monkeypatch.setattr(ragas, "JUDGE_CACHE_DIR", tmp_path / "judge_cache")
+    path = ragas._cache_path(("https://j.example/v1", "sha256:x", "../../evil"))
+    assert path.parent == tmp_path / "judge_cache"
+    assert ".." not in path.name and "/" not in path.name
+
+
 def test_fingerprint_identical_rejected_5032() -> None:
     """端点+凭据+模型完全相同 → 5032 拒跑（防自评作弊）。"""
     s = FakeSettings()
