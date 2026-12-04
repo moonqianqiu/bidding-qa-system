@@ -170,7 +170,7 @@ function ConversationRow({ c, p }: { c: Conversation; p: Props }) {
           onBlur={p.onRenameCommit}
         />
       ) : (
-        <span className="min-w-0 flex-1 truncate">{c.title === "新会话" ? t.newChat : c.title}</span>
+        <span className="min-w-0 flex-1 truncate">{c.title || t.newChat}</span>
       )}
       {!p.selecting && !renaming && (
         <button

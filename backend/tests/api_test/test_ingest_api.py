@@ -62,6 +62,50 @@ def test_manager_queue_full(monkeypatch) -> None:
         mgr.submit("db", "b.xlsx", b"y", dry_run=True, params={})
 
 
+def test_manager_queue_full_cleans_orphan_upload(monkeypatch, tmp_path) -> None:
+    """P3：队列满=不排队，刚建的上传目录/状态文件不能留成孤儿。"""
+    mgr = jm.get_manager()
+    mgr._ensure_worker = lambda: None
+    first = mgr.submit("db", "a.xlsx", b"x", dry_run=True, params={})
+    with pytest.raises(jm.JobQueueFull):
+        mgr.submit("db", "b.xlsx", b"y", dry_run=True, params={})
+    ups = tmp_path / "ingest" / "uploads"
+    assert {p.name for p in ups.iterdir()} == {first["id"]}
+    assert len(list((tmp_path / "ingest" / "jobs").glob("*.json"))) == 1
+
+
+def test_manager_memory_cap_keeps_recent(monkeypatch, tmp_path) -> None:
+    """P3：内存只保留最近 N 条终态作业；磁盘状态不删。"""
+    monkeypatch.setenv("BIDQA_INGEST_MAX_JOBS", "2")
+    monkeypatch.setattr(jm, "_execute_job", _fake_exec)
+    mgr = jm.get_manager()
+    ids = []
+    for name in ("a.xlsx", "b.xlsx", "c.xlsx"):
+        job = mgr.submit("db", name, b"x", dry_run=True, params={})
+        ids.append(job["id"])
+        _wait(lambda jid=job["id"]: mgr.get(jid),
+              lambda j: j and j["status"] == jm.SUCCEEDED)
+    assert len(mgr._jobs) == 2
+    assert mgr.get(ids[0]) is None
+    assert mgr.get(ids[2]) is not None
+    assert (tmp_path / "ingest" / "jobs" / f"{ids[0]}.json").exists()
+
+
+def test_manager_recover_respects_memory_cap(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("BIDQA_INGEST_MAX_JOBS", "2")
+    jobs = tmp_path / "ingest" / "jobs"
+    jobs.mkdir(parents=True)
+    for i, created in enumerate(("2026-01-01", "2026-01-02", "2026-01-03")):
+        (jobs / f"j{i}.json").write_text(json.dumps({
+            "id": f"j{i}", "status": "succeeded", "kind": "db",
+            "created_at": created}), encoding="utf-8")
+    jm.reset_manager()
+    mgr = jm.get_manager()
+    assert mgr.get("j0") is None
+    assert mgr.get("j1") is not None and mgr.get("j2") is not None
+    assert (jobs / "j0.json").exists()
+
+
 def test_manager_recover_marks_interrupted(tmp_path) -> None:
     jobs = tmp_path / "ingest" / "jobs"
     jobs.mkdir(parents=True)

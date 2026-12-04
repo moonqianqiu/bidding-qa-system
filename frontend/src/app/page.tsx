@@ -172,7 +172,7 @@ export default function Home() {
         onToggleSelectRow={sessions.toggleSelect}
         onRenameStart={(c) => {
           sessions.setRenamingId(c.id);
-          sessions.setRenameText(c.title === "新会话" ? "" : c.title);
+          sessions.setRenameText(c.title);
         }}
         onRenameText={sessions.setRenameText}
         onRenameCommit={sessions.commitRename}
@@ -233,7 +233,7 @@ export default function Home() {
       {confirmDelete && (
         <ConfirmDialog
           title={t.deleteConvTitle}
-          body={t.convDeleteBody(confirmDelete.title === "新会话" ? t.newChat : confirmDelete.title)}
+          body={t.convDeleteBody(confirmDelete.title || t.newChat)}
           confirmLabel={t.delete}
           cancelLabel={t.cancel}
           onConfirm={() => sessions.removeChat(confirmDelete.id)}

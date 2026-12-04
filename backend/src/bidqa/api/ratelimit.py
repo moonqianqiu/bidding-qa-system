@@ -22,8 +22,6 @@ WINDOW_SECONDS = 60.0
 MAX_REQUESTS = 30
 CLEANUP_INTERVAL = 300.0
 
-RATE_LIMITED_PATHS = ("/api/chat/stream", "/api/ask", "/api/vision", "/api/files/parse")
-
 
 class SlidingWindowLimiter:
     def __init__(self, max_requests: int = MAX_REQUESTS,

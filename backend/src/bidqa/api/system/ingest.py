@@ -80,8 +80,6 @@ def _public(job: dict[str, Any]) -> dict[str, Any]:
 @router.get("/api/system/ingest/jobs")
 def list_ingest_jobs(limit: int = Query(default=50, ge=1, le=200),
                      settings: Settings = Depends(get_settings)) -> Any:
-    if not isinstance(limit, int):
-        limit = 50
     if not settings.INGEST_WEB_ENABLED:
         return _disabled()
     return {"jobs": [_public(j) for j in jm.get_manager().list_jobs(limit)]}
@@ -284,8 +282,6 @@ def ingest_audit(limit: int = Query(default=100, ge=1, le=500),
                  operator: str | None = Query(default=None),
                  fmt: str | None = Query(default=None, alias="format"),
                  settings: Settings = Depends(get_settings)) -> Any:
-    if not isinstance(limit, int):
-        limit = 100
     if not settings.INGEST_WEB_ENABLED:
         return _disabled()
     rows: list[dict[str, Any]] = []

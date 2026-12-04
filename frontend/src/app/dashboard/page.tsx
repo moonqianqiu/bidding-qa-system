@@ -49,8 +49,8 @@ export default function DashboardPage() {
 
   const cards = [
     { label: t.dashProjects, value: kpi ? nf(kpi.projects) : t.na },
-    { label: t.dashAmountTotal, value: kpi ? `${(kpi.amount_total / YI).toFixed(2)} 亿` : t.na },
-    { label: t.dashAmountAvg, value: kpi ? `${nf(kpi.amount_avg)} 元` : t.na },
+    { label: t.dashAmountTotal, value: kpi ? `${(kpi.amount_total / YI).toFixed(2)} ${t.unitYi}` : t.na },
+    { label: t.dashAmountAvg, value: kpi ? `${nf(kpi.amount_avg)} ${t.unitYuan}` : t.na },
     { label: t.dashRegions, value: kpi ? nf(kpi.regions) : t.na },
     { label: t.dashSubjects, value: kpi ? nf(kpi.subjects) : t.na },
     { label: t.dashSuppliers, value: kpi ? nf(kpi.suppliers) : t.na },

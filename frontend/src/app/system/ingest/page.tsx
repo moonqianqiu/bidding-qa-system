@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import PageHeader from "@/components/PageHeader";
 import Icon from "@/components/Icon";
 import { getToken } from "@/lib/auth";
+import { API_BASE } from "@/lib/config";
 import {
   ApiError, cancelIngestJob, createIngestJob, downloadIngestArtifact,
   getIngestJob, getIngestJobs, type IngestCreatePayload, type IngestJob, type IngestKind,
@@ -173,9 +174,6 @@ function JobSummary({ job, t, onConfirmEstimate, onApplyMapping }: {
     </div>
   );
 }
-
-// SSE 直连后端（沿用 sse.ts 的约定：dev 代理会把流缓冲到结束）
-const API_BASE = import.meta.env.VITE_API_BASE ?? "http://127.0.0.1:8000";
 
 function JobLog({ jobId, t }: { jobId: string; t: Dict }) {
   const [lines, setLines] = useState<string[]>([]);
@@ -420,7 +418,7 @@ export default function IngestPage() {
                       <input
                         value={sourceType}
                         onChange={(e) => setSourceType(e.target.value)}
-                        placeholder="法规"
+                        placeholder={t.ingestSourceTypePlaceholder}
                         className="rounded-lg border border-line bg-panel-2 px-2.5 py-1.5 text-xs text-fg outline-none focus:border-accent/50"
                       />
                     </label>

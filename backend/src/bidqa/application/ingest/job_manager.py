@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import heapq
 import json
 import logging
 import os
@@ -21,10 +22,11 @@ import shutil
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 logger = logging.getLogger("bidqa.ingest")
 
@@ -102,6 +104,15 @@ def _queue_capacity() -> int:
         return 1
 
 
+def _memory_capacity() -> int:
+    """内存保留的作业上限（默认 200）：状态文件仍全量落盘，列表/详情只服务近期。"""
+    raw = os.environ.get("BIDQA_INGEST_MAX_JOBS", "200").strip()
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return 200
+
+
 class IngestJobManager:
     """进程内单例：有界队列 + 守护工作线程 + 状态落盘。"""
 
@@ -115,7 +126,12 @@ class IngestJobManager:
 
     # ── 生命周期 ──
     def _recover(self) -> None:
-        """启动加载历史；把上次未完成的 queued/running 标 interrupted。"""
+        """启动加载历史；把上次未完成的 queued/running 标 interrupted。
+
+        内存只保留最近 `_memory_capacity()` 条（按 created_at），避免历史作业无限
+        读进进程；状态 JSON 不删，仍可人工回看。所有历史都要先判 interrupted。
+        """
+        loaded: list[tuple[str, str, dict[str, Any]]] = []
         for path in _jobs_dir().glob("*.json"):
             try:
                 job = json.loads(path.read_text(encoding="utf-8"))
@@ -129,7 +145,25 @@ class IngestJobManager:
                 job["error"] = "服务重启，作业中断"
                 self._persist(job)
                 self._audit("interrupted", job)
-            self._jobs[job["id"]] = job
+            # 小顶堆只保留最近 N 条：历史再多，进程内字典也不会全量驻留。
+            heapq.heappush(loaded, (str(job.get("created_at") or ""), str(job["id"]), job))
+            if len(loaded) > _memory_capacity():
+                heapq.heappop(loaded)
+        self._jobs = {j["id"]: j for _, _, j in loaded}
+
+    def _prune_locked(self) -> None:
+        """按 created_at 淘汰最旧的**终态**作业（须持锁）：运行中/排队中永不淘汰。"""
+        limit = _memory_capacity()
+        if len(self._jobs) <= limit:
+            return
+        for job in sorted(self._jobs.values(), key=lambda j: j.get("created_at") or ""):
+            if len(self._jobs) <= limit:
+                break
+            if job.get("status") not in TERMINAL:
+                continue
+            job_id = str(job.get("id") or "")
+            self._jobs.pop(job_id, None)
+            self._log_last.pop(job_id, None)
 
     def _ensure_worker(self) -> None:
         if self._worker is None or not self._worker.is_alive():
@@ -193,11 +227,20 @@ class IngestJobManager:
             self._persist(job)
             self._audit("created", job)
             self._log(job_id, f"job created kind={kind} dry_run={bool(dry_run)} file={safe_name}")
+            self._prune_locked()
         try:
             self._q.put_nowait(job_id)
         except queue.Full:
+            # 队列满=不排队：连同刚建的上传目录/状态文件一起回收，别留孤儿文件。
             with self._lock:
                 self._jobs.pop(job_id, None)
+                self._log_last.pop(job_id, None)
+            shutil.rmtree(updir, ignore_errors=True)
+            for path in (self.log_path(job_id), _jobs_dir() / f"{job_id}.json"):
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    logger.warning("队列满清理失败 path=%s", path, exc_info=True)
             raise JobQueueFull("入库队列已满，请稍后再试") from None
         self._ensure_worker()
         return job
@@ -394,193 +437,215 @@ def _write_uploaded_mapping(job: dict[str, Any], mapping_b64: Any) -> Path:
     return path
 
 
-# ── 管道执行（确定性/LLM 管道；测试可 monkeypatch 本函数）──
+# ── 管道执行（确定性/LLM 管道；测试可 monkeypatch _execute_job）──
+# 每个 kind 一个函数：公共的 upload/params/batch_id 只解析一次，分支内不再重复判 kind。
 def _execute_job(job: dict[str, Any],
                  progress: Callable[..., None]) -> dict[str, Any]:
+    handlers: dict[str, Callable[[dict[str, Any], Callable[..., None]], dict[str, Any]]] = {
+        "db": _run_db_job,
+        "pdf": _run_pdf_job,
+        "knowledge": _run_knowledge_job,
+        "graph": _run_graph_job,
+    }
+    handler = handlers.get(str(job.get("kind")))
+    if handler is None:
+        raise RuntimeError(f"不支持的入库类型: {job.get('kind')}")
+    return handler(job, progress)
+
+
+def _run_db_job(job: dict[str, Any], progress: Callable[..., None]) -> dict[str, Any]:
+    from bidqa.database.factory import build_bp_repo
+    from bidqa.ingest.db_import import import_db
+
+    params = job.get("params") or {}
+    batch_id = str(params.get("batch_id") or f"web-{job['id']}")
+    repo = build_bp_repo()
+    if repo is None:
+        raise RuntimeError("PostgreSQL 未配置/不可用")
+    progress(0, 0, "parse")
+    result = import_db(job["upload_path"], repo, batch_id, dry_run=job["dry_run"],
+                       sheet=params.get("sheet"),
+                       on_progress=lambda d, t: progress(d, t, "write"))
+    _write_artifacts(job, warnings=result.get("warnings"))
+    return result
+
+
+def _run_pdf_job(job: dict[str, Any], progress: Callable[..., None]) -> dict[str, Any]:
+    from bidqa.application.image.ocr import build_page_ocr
+    from bidqa.config import get_settings
+    from bidqa.database.qdrant import Chunk
+    from bidqa.ingest.enhance_split import (enhance_blocks, estimate_cost,
+                                            split_markdown, to_ingest_blocks)
+    from bidqa.ingest.pdf_parse import parse_pdf, parse_txt
+
     upload = job["upload_path"]
     params = job.get("params") or {}
     batch_id = str(params.get("batch_id") or f"web-{job['id']}")
-    if job["kind"] == "db":
-        from bidqa.database.factory import build_bp_repo
-        from bidqa.ingest.db_import import import_db
-
-        repo = build_bp_repo()
-        if repo is None:
-            raise RuntimeError("PostgreSQL 未配置/不可用")
-        progress(0, 0, "parse")
-        result = import_db(upload, repo, batch_id, dry_run=job["dry_run"],
-                           sheet=params.get("sheet"),
-                           on_progress=lambda d, t: progress(d, t, "write"))
-        _write_artifacts(job, warnings=result.get("warnings"))
-        return result
-
-    if job["kind"] == "pdf":
-        from bidqa.application.image.ocr import build_page_ocr
-        from bidqa.config import get_settings
-        from bidqa.database.qdrant import Chunk
-        from bidqa.ingest.enhance_split import (enhance_blocks, estimate_cost,
-                                                split_markdown, to_ingest_blocks)
-        from bidqa.ingest.pdf_parse import parse_pdf, parse_txt
-
-        progress(0, 0, "parse")
-        if str(upload).lower().endswith(".txt"):
-            doc = parse_txt(upload)              # .txt 直入（零外部调用）
-        else:
-            settings = get_settings()
-            # 本地通道的空页 OCR：复用 OCR 槽位（未配置=None，不 OCR）
-            doc = parse_pdf(upload, api_key=(settings.MINERU_API_KEY or None),
-                            ocr_page=build_page_ocr(),
-                            max_ocr_pages=settings.PDF_OCR_MAX_PAGES)
-        progress(0, 0, "split")
-        blocks = split_markdown(doc["markdown"])
-        summarize = bool(params.get("summarize"))   # F3 上下文摘要（LLM，付费）
-        estimate: dict[str, Any] | None = None
-        if summarize:  # 预估：dry-run 也返回；真跑必须 accept_estimate=true
-            tin, tout, total = estimate_cost(len(blocks))
-            estimate = {"blocks": len(blocks), "tokens_in": tin,
-                        "tokens_out": tout, "tokens_total": total}
-        title = str(params.get("title") or Path(str(upload)).stem)
-        if job["dry_run"]:
-            return {"dry_run": True, "chunks": len(blocks), "engine": doc.get("engine"),
-                    "degraded": doc.get("degraded", ""), "summarize": summarize,
-                    "estimate": estimate,
-                    "ocr_pages": len(doc.get("ocr_pages") or []),
-                    "ocr_failed_pages": len(doc.get("ocr_failed_pages") or []),
-                    "empty_pages": len(doc.get("empty_pages") or []),
-                    "sample": [b.text[:60] for b in blocks[:5]]}
-        if summarize:
-            if not bool(params.get("accept_estimate")):
-                raise RuntimeError(
-                    "LLM 摘要需先 dry-run 预估 token，并在确认后带 accept_estimate=true 再运行")
-            channel = str(params.get("llm_channel") or "batch")
-            if channel == "chat":
-                from bidqa.clients.chat_factory import build_chat_for
-                chat = build_chat_for(None)
-            else:
-                from bidqa.clients.chat_factory import build_subject_batch_chat
-                chat = build_subject_batch_chat()
-            if chat is None:
-                raise RuntimeError(
-                    "数据加工模型未配置（SUBJECT_BATCH_* 或主模型），无法生成上下文摘要")
-            progress(0, len(blocks), "summarize")
-            blocks = enhance_blocks(blocks, chat,
-                                    on_progress=lambda d, t: progress(d, t, "summarize"))
-            if estimate is not None:
-                estimate = {**estimate, "chat_model": str(getattr(chat, "model", ""))}
-        chunks = [Chunk(**p) for p in to_ingest_blocks(
-            blocks, source_type=str(params.get("source_type") or "法规"),
-            title=title, batch_id=batch_id, url=str(params.get("url") or ""))]
-        from bidqa.database.factory import build_repo
-        from bidqa.ingest.embed_store import ingest_chunks
-        from bidqa.rag.factory import build_embedding
-
-        repo = build_repo()
-        repo.ensure_collection()
-        progress(0, len(chunks), "embed")
-        report = ingest_chunks(repo, chunks, build_embedding(),
-                               on_progress=lambda d, t: progress(d, t, "embed"))
-        _write_artifacts(job, rejected=report.rejected)
-        return {"dry_run": False, "total": report.total, "rejected": report.rejected,
-                "upserted": report.upserted, "embedded": report.embedded,
-                "sparse_written": report.sparse_written,
-                "collection_count": repo.count(), "chunks": len(chunks),
-                "engine": doc.get("engine"), "degraded": doc.get("degraded", ""),
+    progress(0, 0, "parse")
+    if str(upload).lower().endswith(".txt"):
+        doc = parse_txt(upload)              # .txt 直入（零外部调用）
+    else:
+        settings = get_settings()
+        # 本地通道的空页 OCR：复用 OCR 槽位（未配置=None，不 OCR）
+        doc = parse_pdf(upload, api_key=(settings.MINERU_API_KEY or None),
+                        ocr_page=build_page_ocr(),
+                        max_ocr_pages=settings.PDF_OCR_MAX_PAGES)
+    progress(0, 0, "split")
+    blocks = split_markdown(doc["markdown"])
+    summarize = bool(params.get("summarize"))   # F3 上下文摘要（LLM，付费）
+    estimate: dict[str, Any] | None = None
+    if summarize:  # 预估：dry-run 也返回；真跑必须 accept_estimate=true
+        tin, tout, total = estimate_cost(len(blocks))
+        estimate = {"blocks": len(blocks), "tokens_in": tin,
+                    "tokens_out": tout, "tokens_total": total}
+    title = str(params.get("title") or Path(str(upload)).stem)
+    if job["dry_run"]:
+        return {"dry_run": True, "chunks": len(blocks), "engine": doc.get("engine"),
+                "degraded": doc.get("degraded", ""), "summarize": summarize,
+                "estimate": estimate,
                 "ocr_pages": len(doc.get("ocr_pages") or []),
                 "ocr_failed_pages": len(doc.get("ocr_failed_pages") or []),
                 "empty_pages": len(doc.get("empty_pages") or []),
-                "summarize": summarize, "estimate": estimate}
+                "sample": [b.text[:60] for b in blocks[:5]]}
+    if summarize:
+        if not bool(params.get("accept_estimate")):
+            raise RuntimeError(
+                "LLM 摘要需先 dry-run 预估 token，并在确认后带 accept_estimate=true 再运行")
+        channel = str(params.get("llm_channel") or "batch")
+        if channel == "chat":
+            from bidqa.clients.chat_factory import build_chat_for
+            chat = build_chat_for(None)
+        else:
+            from bidqa.clients.chat_factory import build_subject_batch_chat
+            chat = build_subject_batch_chat()
+        if chat is None:
+            raise RuntimeError(
+                "数据加工模型未配置（SUBJECT_BATCH_* 或主模型），无法生成上下文摘要")
+        progress(0, len(blocks), "summarize")
+        blocks = enhance_blocks(blocks, chat,
+                                on_progress=lambda d, t: progress(d, t, "summarize"))
+        if estimate is not None:
+            estimate = {**estimate, "chat_model": str(getattr(chat, "model", ""))}
+    chunks = [Chunk(**p) for p in to_ingest_blocks(
+        blocks, source_type=str(params.get("source_type") or "法规"),
+        title=title, batch_id=batch_id, url=str(params.get("url") or ""))]
+    from bidqa.database.factory import build_repo
+    from bidqa.ingest.embed_store import ingest_chunks
+    from bidqa.rag.factory import build_embedding
 
-    if job["kind"] == "knowledge":
-        from bidqa.ingest.faq_excel import load_faq_chunks
-        progress(0, 0, "parse")
-        chunks, errors = load_faq_chunks(upload, batch_id)
-        if job["dry_run"]:
-            return {"dry_run": True, "chunks": len(chunks), "errors": errors[:20],
-                    "sample": [c.title[:60] for c in chunks[:5]]}
-        from bidqa.database.factory import build_repo
-        from bidqa.ingest.embed_store import ingest_chunks
-        from bidqa.rag.factory import build_embedding
+    repo = build_repo()
+    repo.ensure_collection()
+    progress(0, len(chunks), "embed")
+    report = ingest_chunks(repo, chunks, build_embedding(),
+                           on_progress=lambda d, t: progress(d, t, "embed"))
+    _write_artifacts(job, rejected=report.rejected)
+    return {"dry_run": False, "total": report.total, "rejected": report.rejected,
+            "upserted": report.upserted, "embedded": report.embedded,
+            "sparse_written": report.sparse_written,
+            "collection_count": repo.count(), "chunks": len(chunks),
+            "engine": doc.get("engine"), "degraded": doc.get("degraded", ""),
+            "ocr_pages": len(doc.get("ocr_pages") or []),
+            "ocr_failed_pages": len(doc.get("ocr_failed_pages") or []),
+            "empty_pages": len(doc.get("empty_pages") or []),
+            "summarize": summarize, "estimate": estimate}
 
-        repo = build_repo()
-        repo.ensure_collection()
-        progress(0, len(chunks), "embed")
-        report = ingest_chunks(repo, chunks, build_embedding(),
-                               on_progress=lambda d, t: progress(d, t, "embed"))
-        _write_artifacts(job, rejected=report.rejected)
-        return {"dry_run": False, "total": report.total, "rejected": report.rejected,
-                "upserted": report.upserted, "embedded": report.embedded,
-                "sparse_written": report.sparse_written,
-                "collection_count": repo.count()}
 
-    if job["kind"] == "graph":
-        from bidqa.database.factory import build_neo, build_pg
-        from bidqa.ingest import graph_build as gb
+def _run_knowledge_job(job: dict[str, Any],
+                       progress: Callable[..., None]) -> dict[str, Any]:
+    from bidqa.ingest.faq_excel import load_faq_chunks
 
-        clear = bool(params.get("clear"))
-        if clear and not bool(params.get("confirm_destructive")):
-            raise RuntimeError("清空重建是破坏性操作，需确认（confirm_destructive=true）")
-        scope_batch = str(params.get("scope_batch") or "") or None
-        batch = str(params.get("batch_id") or f"web-{job['id']}")
-        normalize = bool(params.get("normalize"))
-        mapping_from_job = str(params.get("mapping_from_job") or "") or None
-        mapping_b64 = params.get("mapping_base64") or None
+    params = job.get("params") or {}
+    batch_id = str(params.get("batch_id") or f"web-{job['id']}")
+    progress(0, 0, "parse")
+    chunks, errors = load_faq_chunks(job["upload_path"], batch_id)
+    if job["dry_run"]:
+        return {"dry_run": True, "chunks": len(chunks), "errors": errors[:20],
+                "sample": [c.title[:60] for c in chunks[:5]]}
+    from bidqa.database.factory import build_repo
+    from bidqa.ingest.embed_store import ingest_chunks
+    from bidqa.rag.factory import build_embedding
 
-        # 1) 归一：未带 accept_estimate → 只估算（不调模型）；确认后 → LLM 预览（必须 dry-run）
-        if normalize:
-            pg = build_pg()
-            if pg is None:
-                raise RuntimeError("PostgreSQL 未配置或不可用")
-            progress(0, 0, "read")
-            if not bool(params.get("accept_estimate")):
-                rows = gb.load_rows(pg, scope_batch)
-                estimate = gb.estimate_normalize(gb.extract_entities(rows))
-                return {"dry_run": True, "estimate_only": True, "rows": len(rows),
-                        "batch_scope": scope_batch, "estimate": estimate,
-                        "mapping_source": "estimate"}
-            if not job["dry_run"]:
-                raise RuntimeError("实体归一需先预览映射并复核，再应用建图（不能直接写库）")
-            chat = _normalize_chat(params)
-            if chat is None:
-                raise RuntimeError("数据加工模型未配置（SUBJECT_BATCH_* 或主模型）")
-            neo = build_neo()
-            if neo is None:
-                raise RuntimeError("Neo4j 未配置或不可用")
-            progress(0, 0, "normalize")
-            result = gb.build_graph(
-                pg, neo, chat=chat, batch=batch, dry_run=True, clear=False,
-                normalize=True, scope_batch=scope_batch,
-                on_progress=lambda d, t: progress(d, t, "normalize"))
-            _collect_graph_artifacts(job, result)
-            result.pop("mapping", None)
-            result.pop("review", None)
-            return result
+    repo = build_repo()
+    repo.ensure_collection()
+    progress(0, len(chunks), "embed")
+    report = ingest_chunks(repo, chunks, build_embedding(),
+                           on_progress=lambda d, t: progress(d, t, "embed"))
+    _write_artifacts(job, rejected=report.rejected)
+    return {"dry_run": False, "total": report.total, "rejected": report.rejected,
+            "upserted": report.upserted, "embedded": report.embedded,
+            "sparse_written": report.sparse_written,
+            "collection_count": repo.count()}
 
-        # 2) 应用：上传修正映射 > 预览任务产物 > 恒等映射（后两种零模型调用）
-        mapping_path = None
-        mapping_source = "identity"
-        if mapping_b64:
-            mapping_path = _write_uploaded_mapping(job, mapping_b64)
-            mapping_source = "uploaded"
-        elif mapping_from_job:
-            mapping_path = _artifact_mapping_path(mapping_from_job)
-            if mapping_path is None:
-                raise RuntimeError("找不到该预览任务的映射产物（mapping.json）")
-            mapping_source = "preview"
-        pg, neo = build_pg(), build_neo()
-        if pg is None or neo is None:
-            raise RuntimeError("PostgreSQL/Neo4j 未配置或不可用")
+
+def _run_graph_job(job: dict[str, Any],
+                   progress: Callable[..., None]) -> dict[str, Any]:
+    from bidqa.database.factory import build_neo, build_pg
+    from bidqa.ingest import graph_build as gb
+
+    params = job.get("params") or {}
+    clear = bool(params.get("clear"))
+    if clear and not bool(params.get("confirm_destructive")):
+        raise RuntimeError("清空重建是破坏性操作，需确认（confirm_destructive=true）")
+    scope_batch = str(params.get("scope_batch") or "") or None
+    batch = str(params.get("batch_id") or f"web-{job['id']}")
+    normalize = bool(params.get("normalize"))
+    mapping_from_job = str(params.get("mapping_from_job") or "") or None
+    mapping_b64 = params.get("mapping_base64") or None
+
+    # 1) 归一：未带 accept_estimate → 只估算（不调模型）；确认后 → LLM 预览（必须 dry-run）
+    if normalize:
+        pg = build_pg()
+        if pg is None:
+            raise RuntimeError("PostgreSQL 未配置或不可用")
         progress(0, 0, "read")
-        phase = "read" if job["dry_run"] else "write"
+        if not bool(params.get("accept_estimate")):
+            rows = gb.load_rows(pg, scope_batch)
+            estimate = gb.estimate_normalize(gb.extract_entities(rows))
+            return {"dry_run": True, "estimate_only": True, "rows": len(rows),
+                    "batch_scope": scope_batch, "estimate": estimate,
+                    "mapping_source": "estimate"}
+        if not job["dry_run"]:
+            raise RuntimeError("实体归一需先预览映射并复核，再应用建图（不能直接写库）")
+        chat = _normalize_chat(params)
+        if chat is None:
+            raise RuntimeError("数据加工模型未配置（SUBJECT_BATCH_* 或主模型）")
+        neo = build_neo()
+        if neo is None:
+            raise RuntimeError("Neo4j 未配置或不可用")
+        progress(0, 0, "normalize")
         result = gb.build_graph(
-            pg, neo, chat=None, batch=batch, dry_run=job["dry_run"], clear=clear,
-            normalize=False, mapping_file=mapping_path, scope_batch=scope_batch,
-            on_progress=lambda d, t: progress(d, t, phase))
-        result["mapping_source"] = mapping_source
+            pg, neo, chat=chat, batch=batch, dry_run=True, clear=False,
+            normalize=True, scope_batch=scope_batch,
+            on_progress=lambda d, t: progress(d, t, "normalize"))
+        _collect_graph_artifacts(job, result)
         result.pop("mapping", None)
         result.pop("review", None)
         return result
 
-    raise RuntimeError(f"不支持的入库类型: {job['kind']}")
+    # 2) 应用：上传修正映射 > 预览任务产物 > 恒等映射（后两种零模型调用）
+    mapping_path = None
+    mapping_source = "identity"
+    if mapping_b64:
+        mapping_path = _write_uploaded_mapping(job, mapping_b64)
+        mapping_source = "uploaded"
+    elif mapping_from_job:
+        mapping_path = _artifact_mapping_path(mapping_from_job)
+        if mapping_path is None:
+            raise RuntimeError("找不到该预览任务的映射产物（mapping.json）")
+        mapping_source = "preview"
+    pg, neo = build_pg(), build_neo()
+    if pg is None or neo is None:
+        raise RuntimeError("PostgreSQL/Neo4j 未配置或不可用")
+    progress(0, 0, "read")
+    phase = "read" if job["dry_run"] else "write"
+    result = gb.build_graph(
+        pg, neo, chat=None, batch=batch, dry_run=job["dry_run"], clear=clear,
+        normalize=False, mapping_file=mapping_path, scope_batch=scope_batch,
+        on_progress=lambda d, t: progress(d, t, phase))
+    result["mapping_source"] = mapping_source
+    result.pop("mapping", None)
+    result.pop("review", None)
+    return result
 
 
 def _write_artifacts(job: dict[str, Any], *, rejected: list[str] | None = None,

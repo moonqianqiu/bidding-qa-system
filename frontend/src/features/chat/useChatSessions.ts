@@ -71,7 +71,7 @@ function resetLastAssistantIn(
 function newConversation(): Conversation {
   return {
     id: newId(),
-    title: "新会话",
+    title: "", // 空串=未命名哨兵：显示时回落 i18n 的 newChat，避免把中文写进数据
     updatedAt: Date.now(),
     messages: [],
   };

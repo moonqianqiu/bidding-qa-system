@@ -14,12 +14,13 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from bidqa.api.deps import degraded_503
+from bidqa.api.scope import scope
 from bidqa.application.chat.online import record_feedback
-from bidqa.auth.identity import ROLE_ADMIN, ROLE_GUEST
+from bidqa.auth.identity import ROLE_GUEST
 from bidqa.config import get_settings
 from bidqa.database.conversations import is_uuid
 from bidqa.database.factory import build_conversation_store, build_feedback_store
-from bidqa.api.deps import degraded_503
 from bidqa.errors import EC_NOT_FOUND, error_body
 
 router = APIRouter()
@@ -33,22 +34,12 @@ def _5031() -> JSONResponse:
     return degraded_503("postgres: 未配置或不可用")
 
 
-def _scope(request: Request) -> tuple[str | None, bool]:
-    """identity → (viewer_user_id, machine_domain)；None（legacy）=不过滤（旧行为）。"""
-    identity = getattr(request.state, "identity", None)
-    if identity is None:
-        return None, False
-    if identity.user_id is None:
-        return None, True  # 机器域（机器主 token；游客已被中间件拦）
-    return identity.user_id, identity.role == ROLE_ADMIN
-
-
 @router.get("/api/conversations", response_model=None)  # 成功 dict / 5031 JSONResponse
 def list_conversations(request: Request) -> dict[str, Any] | JSONResponse:
     store = _store_or_5031()
     if store is None:
         return _5031()
-    viewer, machine = _scope(request)
+    viewer, machine = scope(request)
     return {"conversations": store.list_conversations(viewer_user_id=viewer,
                                                        machine_domain=machine)}
 
@@ -61,7 +52,7 @@ def get_conversation(conv_id: str, request: Request) -> Any:
     store = _store_or_5031()
     if store is None:
         return _5031()
-    viewer, machine = _scope(request)
+    viewer, machine = scope(request)
     row = store.get_conversation(conv_id, viewer_user_id=viewer, machine_domain=machine)
     if row is None:
         return JSONResponse(status_code=404,
@@ -77,7 +68,7 @@ def delete_conversation(conv_id: str, request: Request) -> Any:
     store = _store_or_5031()
     if store is None:
         return _5031()
-    viewer, machine = _scope(request)
+    viewer, machine = scope(request)
     if not store.delete_conversation(conv_id, viewer_user_id=viewer,
                                      machine_domain=machine):
         return JSONResponse(status_code=404,
@@ -98,7 +89,7 @@ def rename_conversation(conv_id: str, payload: RenameRequest, request: Request) 
     store = _store_or_5031()
     if store is None:
         return _5031()
-    viewer, machine = _scope(request)
+    viewer, machine = scope(request)
     if not store.rename_conversation(conv_id, payload.title.strip(),
                                      viewer_user_id=viewer, machine_domain=machine):
         return JSONResponse(status_code=404,
@@ -116,7 +107,7 @@ def list_conversation_feedback(conv_id: str, request: Request) -> Any:
     store = _store_or_5031()
     if store is None:
         return _5031()
-    viewer, machine = _scope(request)
+    viewer, machine = scope(request)
     if store.get_conversation(conv_id, viewer_user_id=viewer,
                               machine_domain=machine) is None:
         return JSONResponse(status_code=404,
@@ -154,7 +145,7 @@ def create_feedback(payload: FeedbackRequest, request: Request,
         if identity is not None and identity.user_id is not None:
             # 登录用户：归属校验与 GET 回查同口径（他人会话 404 不泄漏存在性）
             store = build_conversation_store()
-            viewer, machine = _scope(request)
+            viewer, machine = scope(request)
             if store is not None and store.get_conversation(
                     conv_id, viewer_user_id=viewer, machine_domain=machine) is None:
                 return JSONResponse(status_code=404,

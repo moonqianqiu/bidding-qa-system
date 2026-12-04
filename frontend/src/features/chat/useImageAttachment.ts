@@ -18,6 +18,8 @@ const MAX_IMAGES = 3; // 兜底；真实上限是「图片 + 文件合计 3」
 export function useImageAttachments() {
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [preparing, setPreparing] = useState(false);
+  // 防重入必须用 ref：同一次点击里连续两次调用时 state 还没刷新，付费视觉会被打两遍。
+  const preparingRef = useRef(false);
   const attachmentsRef = useRef<Attachment[]>([]);
   const files = useRef(new Map<string, File>());
 
@@ -46,7 +48,8 @@ export function useImageAttachments() {
   // 成功即消耗；失败保留错态 chip（发送继续，但不带该图）。
   const prepareForSend = useCallback(async (mode: DocMode): Promise<string[]> => {
     const items = attachmentsRef.current;
-    if (!items.length || preparing) return [];
+    if (!items.length || preparingRef.current) return [];
+    preparingRef.current = true;
     setPreparing(true);
     const refs: string[] = [];
     const failed = new Set<string>();
@@ -72,9 +75,10 @@ export function useImageAttachments() {
         .map((a) => ({ ...a, error: true })));
       return refs;
     } finally {
+      preparingRef.current = false;
       setPreparing(false);
     }
-  }, [commit, preparing]);
+  }, [commit]);
 
   return { attachments, preparing, pickImages, remove, prepareForSend };
 }

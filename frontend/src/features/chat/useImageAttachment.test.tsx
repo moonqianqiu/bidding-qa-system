@@ -1,4 +1,4 @@
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useImageAttachments } from "@/features/chat/useImageAttachment";
 import { compressImage } from "@/lib/image";
@@ -42,5 +42,28 @@ describe("useImageAttachments", () => {
     expect(refs).toEqual(["ref-ok"]);
     expect(result.current.attachments).toHaveLength(1);
     expect(result.current.attachments[0]).toMatchObject({ name: "bad.png", error: true });
+  });
+
+  it("同一 tick 连续调用只跑一次付费视觉（useRef 门闩）", async () => {
+    let release!: () => void;
+    vi.mocked(postVision).mockImplementationOnce(() => new Promise((resolve) => {
+      release = () => resolve({ image_ref: "ref-once" } as never);
+    }));
+    const { result } = renderHook(() => useImageAttachments());
+    act(() => {
+      result.current.pickImages([file("a.png")]);
+    });
+    let first!: Promise<string[]>;
+    let second!: Promise<string[]>;
+    act(() => {
+      first = result.current.prepareForSend("auto");
+      second = result.current.prepareForSend("auto"); // state 尚未刷新，必须被 ref 拦住
+    });
+    await waitFor(() => expect(postVision).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      release();
+      expect(await first).toEqual(["ref-once"]);
+      expect(await second).toEqual([]);
+    });
   });
 });

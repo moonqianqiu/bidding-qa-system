@@ -14,7 +14,7 @@ import {
   getGraphEntities, getGraphNeighborhoodGeneral,
   type GraphEntityKind, type GraphGeneral, type GraphNode,
 } from "@/lib/api";
-import { useI18n } from "@/lib/i18n";
+import { useI18n, type Dict } from "@/lib/i18n";
 import PageHeader from "@/components/PageHeader";
 import Icon from "@/components/Icon";
 
@@ -43,10 +43,10 @@ function short(label: string, max = 9): string {
 }
 
 // 金额按量级换单位（办公耗材类常在万元级，写「0.01 亿」读不出信息）
-function money(yuan: number): string {
+function money(yuan: number, t: Dict): string {
   return yuan >= 100_000_000
-    ? `${(yuan / 100_000_000).toFixed(2)} 亿元`
-    : `${(yuan / 10_000).toFixed(1)} 万元`;
+    ? `${(yuan / 100_000_000).toFixed(2)} ${t.unitYi}`
+    : `${(yuan / 10_000).toFixed(1)} ${t.unitWan}`;
 }
 
 export default function GraphPage() {
@@ -338,7 +338,7 @@ export default function GraphPage() {
               </p>
               <p className="text-[11px] text-faint">{t.graphProjects}</p>
               <p className="mt-2 border-t border-line pt-2 text-sm font-medium tabular-nums text-accent">
-                {stats ? money(stats.amount) : t.na}
+                {stats ? money(stats.amount, t) : t.na}
               </p>
               <p className="text-[11px] text-faint">{t.graphAmount}</p>
             </div>

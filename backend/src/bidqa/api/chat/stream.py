@@ -18,17 +18,22 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from bidqa.api.chat.guards import check_client_msg_id
 from bidqa.api.chat.schema import ChatStreamRequest
 from bidqa.api.chat.sse import SseChannel
-from bidqa.api.conversations import _scope
 from bidqa.api.deps import degraded_503, rate_limited_429
-from bidqa.errors import safe_error
 from bidqa.api.ratelimit import rate_identity
+from bidqa.api.scope import scope
 from bidqa.application.chat.availability import chat_available
 from bidqa.application.chat.done import build_done_event as compose_done_event
 from bidqa.application.chat.online import record_chat_done
 from bidqa.auth.identity import ROLE_GUEST
 from bidqa.config import get_settings
 from bidqa.database.conversations import is_uuid
-from bidqa.errors import EC_NOT_FOUND, EC_SOURCE_DEGRADED, EC_VALIDATION, error_body
+from bidqa.errors import (
+    EC_NOT_FOUND,
+    EC_SOURCE_DEGRADED,
+    EC_VALIDATION,
+    error_body,
+    safe_error,
+)
 
 router = APIRouter()
 
@@ -79,7 +84,7 @@ def _guard(payload: ChatStreamRequest, request: Request, settings: Any, note) ->
 
     # 会话归属前置校验（审计 P1-1）：登录用户传他人会话 id 一律 4041——不把他人
     # messages/summary 注入模型上下文，也不把回答写进他人会话。口径复用
-    # api/conversations._scope（同一可见性只该有一套判据）；**存在但不可见=越权
+    # api/scope.scope（同一可见性只该有一套判据）；**存在但不可见=越权
     # 404，不存在=新建放行**（两段查询区分，避免误杀新会话首问）。
     if payload.conversation_id and identity is not None and identity.user_id:
         if not is_uuid(payload.conversation_id):
@@ -89,7 +94,7 @@ def _guard(payload: ChatStreamRequest, request: Request, settings: Any, note) ->
         from bidqa.application.chat import worker as worker_mod  # 与落库同源工厂（测试同缝）
         store = worker_mod.build_conversation_store()
         if store is not None:  # PG 不可用：跳过校验（问答能力型降级语义，与落库一致）
-            viewer, machine = _scope(request)
+            viewer, machine = scope(request)
             if store.get_conversation(payload.conversation_id, viewer_user_id=viewer,
                                       machine_domain=machine) is None \
                     and store.get_conversation(payload.conversation_id) is not None:
@@ -122,8 +127,8 @@ def chat_stream(payload: ChatStreamRequest, request: Request,
     trace_id = uuid.uuid4().hex[:12]  # 先于 job 生成：落库收尾结构与 SSE done 共用同一 id
     is_guest = bool(identity and identity.role == ROLE_GUEST)
     # 读写同一可见域：admin/机器 token 可续写机器域（user_id IS NULL）会话；
-    # 游客虽然 _scope 也返回 machine=True，但游客会话不落 PG，必须排除。
-    _, scope_machine = _scope(request) if identity is not None else (None, False)
+    # 游客虽然 scope 也返回 machine=True，但游客会话不落 PG，必须排除。
+    _, scope_machine = scope(request) if identity is not None else (None, False)
     job = ChatJob(
         message=payload.message,
         conversation_id=payload.conversation_id,
