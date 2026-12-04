@@ -46,9 +46,6 @@ backend/eval/results/
 # IMA skill 凭证（2026-11-07 用户指定存放于 skill 目录，不入库）
 credentials.local.json
 
-# ima 知识库本地参考导出（不入库，2026-11-07 用户指定）
-参考资料-招投标智能问答应用系统/
-
 .pytest_cache
 
 # 测试临时产物兜底（个别沙箱环境缺 TEMP 时 tempfile 会兜底进 backend/，勿入库）
@@ -60,13 +57,6 @@ tmp????????
 # Autoresearch 账本/看板（会话产物不入库）；机械审计脚本 measure.sh 例外入库（P2-2）
 .auto/*
 !.auto/measure.sh
-
-# 汇报物料（2026-11-09 用户指定：加入排除，不入库）
-汇报/
-参考资料-招投标智能问答应用系统/
-# 2026-11-28：大纲与截图素材同样是本地交付物，不入库
-docs/汇报大纲*.md
-docs/汇报素材/
 
 # 夜间主管工作目录（本地队列/日志，不入库）
 .night/

@@ -1,6 +1,6 @@
 """标的物批量提取管道（F6 数据修复）：PG 项目名 → 免费档 GLM-4.7-Flash → 写回 PG。
 
-配方逐字对齐参考项目实证（参考资料-…/04_数据与知识库/批处理标的物.ipynb 与
+配方逐字对齐参考项目实证（参考项目/04_数据与知识库/批处理标的物.ipynb 与
 batch_requests/results_10.jsonl 样例：单条 prompt ≈84 token、completion ≈15 token，
 7,949 去重名全程 ≈79 万 token）。国际版 z.ai 无 Batch API（openapi.json 核实），
 故走**同步并发**：requests.jsonl 仍是权威名单，run 阶段多线程直调 chat/completions、
