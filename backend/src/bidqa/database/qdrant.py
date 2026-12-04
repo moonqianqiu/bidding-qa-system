@@ -68,7 +68,7 @@ class QdrantRepo:
             self._client = QdrantClient(
                 url=url,
                 api_key=api_key or None,
-                timeout=timeout,
+                timeout=int(timeout),
                 prefer_grpc=False,
             )
         # 代理说明：环境约定 no_proxy=127.0.0.1，本地绿色服务不受 http_proxy 影响
@@ -158,7 +158,8 @@ class QdrantRepo:
             points, offset = self._client.scroll(
                 collection_name=self.collection, limit=256, offset=offset, with_payload=False,
             )
-            found.update(p.id for p in points)
+            for p in points:
+                found.add(str(p.id))
             if offset is None:
                 break
         return found & set(ids)

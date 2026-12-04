@@ -26,6 +26,8 @@ class FeedbackStore:
             "VALUES (%s, %s, %s, %s, %s) RETURNING id",
             (conversation_id, question, rating, pg_json(sources), trace_id)).fetchone()
         self.connection().commit()
+        if row is None:
+            raise RuntimeError("feedback insert 未返回 id")
         return int(row["id"])
 
     def ratings_for_conversation(self, conversation_id: str) -> list[dict]:

@@ -72,6 +72,42 @@ def test_manager_recover_marks_interrupted(tmp_path) -> None:
     assert job is not None and job["status"] == jm.INTERRUPTED
 
 
+def test_manager_survives_persist_failure(monkeypatch) -> None:
+    """P1-1：一次落盘失败不得杀死唯一 worker；下一作业仍能跑完。"""
+    monkeypatch.setattr(jm, "_execute_job", _fake_exec)
+    mgr = jm.get_manager()
+    real_persist = mgr._persist
+
+    def flaky_persist(job):
+        if job.get("status") == jm.SUCCEEDED:
+            raise OSError("disk full")  # 模拟 finally 落盘失败
+        return real_persist(job)
+
+    monkeypatch.setattr(mgr, "_persist", flaky_persist)
+    first = mgr.submit("db", "a.xlsx", b"x", dry_run=True, params={})
+    _wait(lambda: mgr.get(first["id"]),
+          lambda j: j and j["status"] in (jm.SUCCEEDED, jm.FAILED))
+    second = mgr.submit("db", "b.xlsx", b"y", dry_run=True, params={})
+    done = _wait(lambda: mgr.get(second["id"]),
+                 lambda j: j and j["status"] == jm.SUCCEEDED)
+    assert done["result"]["ok"] is True
+
+
+def test_mapping_base64_not_persisted_or_public(monkeypatch, tmp_path) -> None:
+    """P1-2：mapping_base64 只留在内存执行；落盘/对外视图不得携带。"""
+    monkeypatch.setattr(jm, "_execute_job", _fake_exec)
+    mgr = jm.get_manager()
+    big = _b64(b"x" * 1024)
+    job = mgr.submit("graph", "graph", b"", dry_run=True,
+                     params={"mapping_base64": big})
+    assert job["params"]["mapping_base64"] == big  # 内存执行仍需可用
+    _wait(lambda: mgr.get(job["id"]), lambda j: j and j["status"] == jm.SUCCEEDED)
+    saved = (tmp_path / "ingest" / "jobs" / f"{job['id']}.json").read_text(encoding="utf-8")
+    data = json.loads(saved)
+    assert "mapping_base64" not in data["params"]
+    assert big not in saved
+
+
 # ── HTTP 契约 ──
 def make_client(settings_factory, **extra):
     return TestClient(create_app(settings_factory(**extra)))
@@ -143,6 +179,29 @@ def test_api_pdf_ext_validation(settings_factory, monkeypatch) -> None:
     bad = client.post("/api/system/ingest/jobs", json={
         "kind": "pdf", "filename": "a.xlsx", "content_base64": _b64(b"x"), "dry_run": True})
     assert bad.status_code == 400
+
+
+def test_api_mapping_base64_not_in_response(settings_factory, monkeypatch) -> None:
+    """P1-2：列表/详情不返回 mapping_base64（避免 MB 级响应）。"""
+    monkeypatch.setattr(jm, "_execute_job", _fake_exec)
+    client = make_client(settings_factory, INGEST_WEB_ENABLED="true")
+    mapping = _b64(b'{"winner": []}')
+    r = client.post("/api/system/ingest/jobs", json={
+        "kind": "graph", "dry_run": True, "mapping_base64": mapping})
+    assert r.status_code == 200
+    jid = r.json()["id"]
+    detail = client.get(f"/api/system/ingest/jobs/{jid}").json()
+    assert "mapping_base64" not in detail["params"]
+    listed = client.get("/api/system/ingest/jobs").json()["jobs"]
+    assert all("mapping_base64" not in (j.get("params") or {}) for j in listed)
+
+
+def test_api_mapping_base64_oversize(settings_factory) -> None:
+    client = make_client(settings_factory, INGEST_WEB_ENABLED="true",
+                         INGEST_MAX_UPLOAD_MB="1")
+    r = client.post("/api/system/ingest/jobs", json={
+        "kind": "graph", "dry_run": True, "mapping_base64": "A" * (1024 * 1024 * 2)})
+    assert r.status_code == 413
 
 
 def test_api_graph_needs_no_file(settings_factory, monkeypatch) -> None:

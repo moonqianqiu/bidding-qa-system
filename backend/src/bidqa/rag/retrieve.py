@@ -131,7 +131,9 @@ class Retriever:
                 q_dense, q_sparse = self.embedding.embed_query(question)
             except DataSourceError as exc:
                 degraded.append(f"embedding: {exc}")
-        if q_dense is None and q_sparse is None:
+        if q_dense is None:
+            # 无 dense 就无法走向量通道（query_hybrid 必填 dense）；即使 sparse 可用，
+            # 也只走 BM25 灾备，保证「取不到的通道」不伪装成 hybrid。
             mode = "bm25_fallback"
             points = self.repo.query_bm25(sparse_query(question), limit=top_k)
             hits = [self._to_hit(p, None) for p in points]

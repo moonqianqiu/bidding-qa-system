@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
+from typing import Any
 
 from bidqa.database.qdrant import QdrantRepo
 from bidqa.rag.retrieve import Retriever
@@ -19,7 +20,7 @@ def run_smoke(repo: QdrantRepo, retriever: Retriever, golden_path: str,
     cases = [json.loads(l) for l in Path(golden_path).read_text(encoding="utf-8").splitlines()
              if l.strip()]
     existing = repo.existing_ids([rid for c in cases for rid in c.get("ref_sources", [])])
-    results = []
+    results: list[dict[str, Any]] = []
     for case in cases:
         refs = case.get("ref_sources", [])
         located = [rid for rid in refs if rid in existing]

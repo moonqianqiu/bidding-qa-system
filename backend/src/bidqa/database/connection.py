@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, LiteralString, cast
 
 import psycopg
 from psycopg.rows import dict_row
@@ -27,18 +28,43 @@ class PgConn:
 
     def __init__(self, host: str, port: int, dbname: str, user: str, password: str,
                  connect_timeout: int = 5):
-        self._conninfo = (
-            f"host={host} port={port} dbname={dbname} user={user} "
-            f"password={password} connect_timeout={connect_timeout}"
-        )
-        self._conn: psycopg.Connection | None = None
+        # 用关键字参数而不是拼 conninfo 字符串：空密码会让 "password= connect_timeout=5"
+        # 被 libpq 解析成 password="connect_timeout=5"，连接超时随之丢失（服务离线时
+        # 请求会无限挂起，而不是按 5031 降级）。
+        self._connect_kwargs: dict[str, Any] = {
+            "host": host,
+            "port": port,
+            "dbname": dbname,
+            "user": user,
+            "connect_timeout": connect_timeout,
+        }
+        if password:
+            # 空密码不传：交给 libpq 的 peer/trust 或 PGPASSWORD/.pgpass 解析，
+            # 避免显式空串把本地免密认证挡掉。
+            self._connect_kwargs["password"] = password
+        self._conn: psycopg.Connection[dict[str, Any]] | None = None
 
-    def connection(self) -> psycopg.Connection:
+    def connection(self) -> psycopg.Connection[dict[str, Any]]:
         if self._conn is not None and not self._conn.closed:
             return self._conn
-        self._conn = psycopg.connect(self._conninfo, row_factory=dict_row,
-                                     autocommit=True)
-        return self._conn
+        conn = cast(psycopg.Connection[dict[str, Any]],
+                    psycopg.connect(**self._connect_kwargs, row_factory=dict_row,
+                                    autocommit=True))
+        self._conn = conn
+        return conn
+
+    def execute(self, query: str,
+                params: Sequence[Any] | None = None) -> psycopg.Cursor[dict[str, Any]]:
+        """统一执行入口：SQL 在此收口（动态拼接只允许经此，类型上显式标明可信）。
+
+        psycopg 3.2 起 `execute` 形参是 `LiteralString`，用于拦截外部输入拼 SQL。
+        本仓 SQL 全部来自常量或内部白名单拼接（表名/排序方向），不来自请求原文，
+        因此在唯一入口 `cast` 一次，避免 33 处调用点各写一遍 ignore。
+        """
+        conn = self.connection()
+        if params is None:
+            return conn.execute(cast(LiteralString, query))
+        return conn.execute(cast(LiteralString, query), params)
 
     def ensure_schema(self) -> None:
         """schema.sql 单一事实来源：按分号拆分逐条幂等执行（单事务保全有或全无）。"""
@@ -50,7 +76,7 @@ class PgConn:
         conn = self.connection()
         with conn.transaction():  # autocommit 连接下显式包事务：DDL 全有或全无
             for stmt in statements:
-                conn.execute(stmt)
+                self.execute(stmt)
 
     def ping(self) -> bool:
         try:

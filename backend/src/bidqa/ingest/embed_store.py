@@ -26,6 +26,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from qdrant_client import models
+
 from bidqa.clients.siliconflow import DataSourceError, EmbeddingClient
 from bidqa.database.qdrant import Chunk, QdrantRepo, validate_chunk
 from bidqa.rag.bm25 import sparse_bm25_doc, tokenize
@@ -66,7 +68,7 @@ def ingest_chunks(repo: QdrantRepo, chunks: list[Chunk],
     avgdl = (sum(dl_list) / len(dl_list)) if dl_list else 0.0
     use_dense = embedding is not None and bool(valid)
     dense: list[list[float] | None] = [None] * len(valid)
-    sparse: list[object | None] = [None] * len(valid)
+    sparse: list[models.SparseVector | None] = [None] * len(valid)
     if use_dense:
         try:
             embedded = embedding.embed_documents(encode)

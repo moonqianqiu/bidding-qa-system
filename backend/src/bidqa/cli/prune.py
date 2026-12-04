@@ -23,12 +23,14 @@ def cmd_prune(args, _settings: Any) -> int:
         "SELECT count(*) AS c FROM conversations WHERE updated_at < %s", (cutoff,)).fetchone()
     fb = conn.execute(
         "SELECT count(*) AS c FROM feedback WHERE created_at < %s", (cutoff,)).fetchone()
-    print(f"将清理 {args.days} 天前的会话 {conv['c']} 条、反馈 {fb['c']} 条")
+    conv_n = int(conv["c"]) if conv is not None else 0
+    fb_n = int(fb["c"]) if fb is not None else 0
+    print(f"将清理 {args.days} 天前的会话 {conv_n} 条、反馈 {fb_n} 条")
     if args.dry_run:
         print("试运行结束，未删除")
         return 0
     with conn.transaction():  # 两表清理原子性（autocommit 连接下显式包）
         conn.execute("DELETE FROM conversations WHERE updated_at < %s", (cutoff,))
         conn.execute("DELETE FROM feedback WHERE created_at < %s", (cutoff,))
-    print(f"已清理（conversations {conv['c']}，feedback {fb['c']}）")
+    print(f"已清理（conversations {conv_n}，feedback {fb_n}）")
     return 0

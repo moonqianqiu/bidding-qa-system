@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import logging
 import os
 import queue
 import shutil
@@ -22,6 +23,8 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
+
+logger = logging.getLogger("bidqa.ingest")
 
 # 状态
 QUEUED = "queued"
@@ -43,6 +46,15 @@ class JobCancelled(RuntimeError):
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _persist_view(job: dict[str, Any]) -> dict[str, Any]:
+    """落盘投影：剔除只服务本次执行的超大入参（mapping_base64 可达 MB 级）。"""
+    params = job.get("params")
+    if not isinstance(params, dict) or "mapping_base64" not in params:
+        return job
+    return {**job, "params": {k: v for k, v in params.items() if k != "mapping_base64"}}
+
 
 
 def _root() -> Path:
@@ -115,7 +127,19 @@ class IngestJobManager:
                 job = self._jobs.get(job_id)
             if job is None:
                 continue
-            self._run(job)
+            try:
+                self._run(job)
+            except Exception as exc:  # 单作业兜底：任何异常都不能杀死唯一 worker
+                logger.exception("ingest worker 兜底捕获作业异常 id=%s", job_id)
+                with self._lock:
+                    if job.get("status") not in TERMINAL:
+                        job["status"] = FAILED
+                        job["error"] = f"{type(exc).__name__}: {str(exc)[:400]}"
+                        job["finished_at"] = _now()
+                    try:
+                        self._persist(job)
+                    except Exception:  # 落盘仍失败也不能退出循环
+                        logger.exception("ingest worker 兜底落盘失败 id=%s", job_id)
 
     # ── 对外 ──
     def submit(self, kind: str, filename: str, content: bytes, *,
@@ -256,10 +280,25 @@ class IngestJobManager:
         return progress
 
     def _persist(self, job: dict[str, Any]) -> None:
+        """原子落盘；失败只记日志，不向 worker 抛（否则一次磁盘错误会杀死唯一线程）。
+
+        `mapping_base64` 只服务本次执行的入参，可能 MB 级；落盘投影剔除，避免每次
+        进度回调都重写整段 base64。重启后未完成作业本来就会标 interrupted，不需要它。
+        """
         path = _jobs_dir() / f"{job['id']}.json"
         tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(job, ensure_ascii=False, default=str), encoding="utf-8")
-        os.replace(tmp, path)
+        try:
+            tmp.write_text(json.dumps(_persist_view(job), ensure_ascii=False, default=str),
+                           encoding="utf-8")
+            os.replace(tmp, path)
+        except OSError as exc:
+            logger.warning("ingest 作业落盘失败 id=%s: %s: %s",
+                           job.get("id"), type(exc).__name__, str(exc)[:200])
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def _audit(self, event: str, job: dict[str, Any]) -> None:
         """追加只写审计流水（不写文件内容/密钥；mapping_base64 必须剔除）。"""

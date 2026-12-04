@@ -31,7 +31,10 @@ bidqa = "bidqa.cli.main:main"  # C5：cli 拆包后入口在 cli.main（包 __in
 [dependency-groups]
 dev = [
     "pytest>=8.3",
+    "pytest-timeout>=2.3",
     "respx>=0.21",
+    "pyrefly==1.5.2",  # 锁版本：类型门禁的结果不能随工具升级漂移
+    "ruff==0.17.6",    # 与本地/CI 同版（暂未入门禁，先固定口径）
 ]
 
 [build-system]

@@ -21,10 +21,10 @@ def collect_pg_counts() -> dict[str, Any]:
         pg = build_pg()
         if pg is None:
             raise RuntimeError("未配置或不可用")
-        conn = pg.connection()
-        out: dict[str, Any] = {
-            table: int(conn.execute(f"SELECT count(*) AS n FROM {table}").fetchone()["n"])
-            for table in ("bidding_procurement", "conversations", "feedback")}
+        out: dict[str, Any] = {}
+        for table in ("bidding_procurement", "conversations", "feedback"):
+            row = pg.execute(f"SELECT count(*) AS n FROM {table}").fetchone()
+            out[table] = int(row["n"]) if row is not None else 0
         store = build_users_store()
         out["users"] = store.count_users() if store else "不可用"
         return out

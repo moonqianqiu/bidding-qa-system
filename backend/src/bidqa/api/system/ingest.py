@@ -68,7 +68,12 @@ def _not_found() -> JSONResponse:
 
 
 def _public(job: dict[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in job.items() if k != "upload_path"}
+    """对外视图：去掉服务器路径与超大入参（mapping_base64 只在 worker 内存里用）。"""
+    out = {k: v for k, v in job.items() if k != "upload_path"}
+    params = out.get("params")
+    if isinstance(params, dict) and "mapping_base64" in params:
+        out["params"] = {k: v for k, v in params.items() if k != "mapping_base64"}
+    return out
 
 
 @router.get("/api/system/ingest/jobs")
@@ -109,6 +114,12 @@ def create_ingest_job(payload: IngestJobRequest, request: Request,
               "mapping_from_job": payload.mapping_from_job,
               "mapping_base64": payload.mapping_base64}
 
+    max_bytes = max(1, int(settings.INGEST_MAX_UPLOAD_MB)) * 1024 * 1024
+    # mapping_base64 不落盘但会进请求体/内存；按同一上限做 base64 长度预检（4/3 膨胀）。
+    if payload.mapping_base64 and len(payload.mapping_base64) > max_bytes * 4 // 3 + 8:
+        return JSONResponse(status_code=413,
+                            content=error_body(EC_PAYLOAD_TOO_LARGE, "映射文件体积超限",
+                                               detail={"max_bytes": max_bytes}))
     if payload.kind == "graph":  # 图谱：无需上传文件（读 PG 业务库）
         name = (payload.filename or "graph").strip() or "graph"
         content = b""
@@ -128,7 +139,6 @@ def create_ingest_job(payload: IngestJobRequest, request: Request,
         except (binascii.Error, ValueError):
             return JSONResponse(status_code=400,
                                 content=error_body(EC_VALIDATION, "content_base64 非法"))
-        max_bytes = max(1, int(settings.INGEST_MAX_UPLOAD_MB)) * 1024 * 1024
         if len(content) > max_bytes:
             return JSONResponse(status_code=413,
                                 content=error_body(EC_PAYLOAD_TOO_LARGE, "文件体积超限",

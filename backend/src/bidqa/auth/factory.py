@@ -8,12 +8,17 @@ PG 不可用 = 降级 None（鉴权中间件按降级语义放行/拒绝）；�
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from bidqa.config import get_settings
 
-_users_store_cache: "UsersStore | None" = None
+if TYPE_CHECKING:
+    from bidqa.auth.store import UsersStore
+
+_users_store_cache: UsersStore | None = None
 
 
-def build_users_store() -> "UsersStore | None":
+def build_users_store() -> UsersStore | None:
     global _users_store_cache
     if _users_store_cache is not None:
         return _users_store_cache

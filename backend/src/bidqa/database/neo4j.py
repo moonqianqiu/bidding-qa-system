@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, LiteralString, cast
 
 from neo4j import GraphDatabase
 
@@ -82,11 +82,11 @@ class NeoClient:
 
     def execute(self, cypher: str, **params: Any) -> list[dict]:
         with self.driver().session() as session:
-            return [dict(r) for r in session.run(cypher, **params)]
+            return [dict(r) for r in session.run(cast(LiteralString, cypher), **params)]
 
     def write(self, cypher: str, **params: Any) -> None:
         with self.driver().session() as session:
-            session.run(cypher, **params)
+            session.run(cast(LiteralString, cypher), **params)
 
     # ── 约束与重建 ──
     def ensure_constraints(self) -> None:
@@ -123,7 +123,7 @@ class NeoClient:
             for row in rows:
                 publish_date = row.get("publish_date")
                 region = (row.get("region") or "").strip()
-                session.run(self._UPSERT_CYPHER,
+                session.run(cast(LiteralString, self._UPSERT_CYPHER),
                             no=str(row.get("project_no") or ""),
                             name=row.get("project_name") or "",
                             amount=row.get("award_amount"),

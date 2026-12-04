@@ -91,7 +91,8 @@ def persist_result(store: Any, conversation_id: str | None, question: str,
                    result: LoopResult, provider: str, prior_summary: str,
                    user_id: str | None = None,
                    done: dict | None = None,
-                   replace_last: bool = False) -> str:
+                   replace_last: bool = False,
+                   machine_domain: bool = False) -> str:
     """会话落库（messages JSONB 内含 schema_v）；失败不抛（能力型）。
     user_id=归属（docs/01 §3.1 会话隔离）：机器主 token/legacy 为 None（机器域）。
     done=收尾结构（build_done 产物，v2）：随最后一条 assistant item 落库，
@@ -117,7 +118,8 @@ def persist_result(store: Any, conversation_id: str | None, question: str,
             store.upsert_conversation(
                 conv_id, title,
                 {"schema_v": CONV_SCHEMA_V, "items": items,
-                 "summary": prior_summary}, provider, user_id=user_id)
+                 "summary": prior_summary}, provider, user_id=user_id,
+                machine_domain=machine_domain)
             result.conversation_id = conv_id
         except Exception as exc:
             # 落库失败不再纯静默：类型+简述进日志（脱敏原则：只记结构性错误信息）
@@ -129,7 +131,8 @@ def persist_result(store: Any, conversation_id: str | None, question: str,
 
 def compress_after_done(store: Any, conv_id: str, chat: Any, question: str,
                         result: LoopResult, prior_summary: str,
-                        history_items: list[dict], user_id: str | None = None) -> None:
+                        history_items: list[dict], user_id: str | None = None,
+                        machine_domain: bool = False) -> None:
     """C7 压缩：在收尾事件之后执行（5s 限时，调用方负责限时），不拖慢收尾；
     失败=等同不开启（契约）。二次 upsert 保留原行 provider（审计 P1-11："" 曾把
     命名档选择覆盖丢失）并透传 user_id（P1-1 owner 守卫下必须同 owner 才能更新）。
@@ -148,7 +151,8 @@ def compress_after_done(store: Any, conv_id: str, chat: Any, question: str,
                                       {"schema_v": CONV_SCHEMA_V, "items": items2,
                                        "summary": summary},
                                       str(row2.get("provider", "") or ""),
-                                      user_id=user_id)
+                                      user_id=user_id,
+                                      machine_domain=machine_domain)
     except Exception as exc:  # 压缩失败不影响问答，但要在日志留痕（v2.2：不再全静默）
         logger.warning("会话压缩失败 conv=%s: %s: %s", conv_id,
                        type(exc).__name__, str(exc)[:120])
@@ -156,11 +160,13 @@ def compress_after_done(store: Any, conv_id: str, chat: Any, question: str,
 
 def defer_compress(store: Any, conv_id: str, chat: Any, question: str,
                    result: LoopResult, prior_summary: str,
-                   history_items: list[dict], user_id: str | None = None
+                   history_items: list[dict], user_id: str | None = None,
+                   machine_domain: bool = False
                    ) -> Callable[[], None]:
     """压缩延后闭包：编排层先投递收尾事件，再执行本闭包（保持原时序）。"""
     return lambda: compress_after_done(store, conv_id, chat, question, result,
-                                       prior_summary, history_items, user_id)
+                                       prior_summary, history_items, user_id,
+                                       machine_domain)
 
 
 class GuestHistory:

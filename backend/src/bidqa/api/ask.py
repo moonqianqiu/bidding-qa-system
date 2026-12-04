@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from bidqa.api.deps import degraded_503, rate_limited_429
@@ -26,9 +27,9 @@ class AskRequest(BaseModel):
     top_k: int = Field(default=FINAL_TOP_K, ge=1, le=20)
 
 
-@router.post("/api/ask")
+@router.post("/api/ask", response_model=None)  # 成功 dict / 降级 JSONResponse 二选一
 def ask(payload: AskRequest, request: Request,
-        settings: Any = Depends(get_settings)) -> dict[str, Any]:
+        settings: Any = Depends(get_settings)) -> dict[str, Any] | JSONResponse:
     """settings 经 DI 注入（工厂 override 可测试；C4 收口原直调 get_settings）。"""
     from bidqa.obs.logs import note_request
 

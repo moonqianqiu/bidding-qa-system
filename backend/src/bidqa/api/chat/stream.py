@@ -112,6 +112,10 @@ def chat_stream(payload: ChatStreamRequest, request: Request,
     _note(200)
     channel = SseChannel()
     trace_id = uuid.uuid4().hex[:12]  # 先于 job 生成：落库收尾结构与 SSE done 共用同一 id
+    is_guest = bool(identity and identity.role == ROLE_GUEST)
+    # 读写同一可见域：admin/机器 token 可续写机器域（user_id IS NULL）会话；
+    # 游客虽然 _scope 也返回 machine=True，但游客会话不落 PG，必须排除。
+    _, scope_machine = _scope(request) if identity is not None else (None, False)
     job = ChatJob(
         message=payload.message,
         conversation_id=payload.conversation_id,
@@ -122,8 +126,9 @@ def chat_stream(payload: ChatStreamRequest, request: Request,
         lang=payload.lang,
         plan_enabled=settings.AGENT_PLAN_ENABLED,      # WP5a 开关（能力型，默认开）
         reflect_enabled=settings.AGENT_REFLECT_ENABLED,
-        is_guest=bool(identity and identity.role == ROLE_GUEST),
+        is_guest=is_guest,
         user_id=(identity.user_id if identity else None),
+        machine_domain=bool(scope_machine and not is_guest),
         trace_id=trace_id,
         regenerate=payload.regenerate,
     )

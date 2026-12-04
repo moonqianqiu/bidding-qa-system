@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, cast
+from typing import Any
 
 from bidqa.database.connection import PgConn, pg_json
 
@@ -42,17 +42,21 @@ class ConversationStore:
         return "user_id = %s", [viewer_user_id]
 
     def upsert_conversation(self, conv_id: str, title: str, messages: dict,
-                            provider: str = "", user_id: str | None = None) -> None:
+                            provider: str = "", user_id: str | None = None,
+                            machine_domain: bool = False) -> None:
         """归属仅在 INSERT 时写入；ON CONFLICT 的 UPDATE 带 owner 守卫（审计 P1-1
         存储层）：owner 不同的更新整条拒绝（回答/标题/provider 不得写进他人会话）；
-        NULL（机器域）行仅机器域可更新（NULL IS NOT DISTINCT FROM NULL=真）。"""
-        self.connection().execute(
+        NULL（机器域）行仅机器域可更新（NULL IS NOT DISTINCT FROM NULL=真）。
+        machine_domain=True：admin/机器 token 可续写 NULL 行，但只更新内容、
+        不改 owner（UPDATE 不碰 user_id）——读侧与写侧同源，避免“看得到、写不进”。"""
+        self._conn.execute(
             "INSERT INTO conversations (id, title, messages, provider, user_id, updated_at) "
             "VALUES (%s, %s, %s, %s, %s, now()) "
             "ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title, "
             "messages = EXCLUDED.messages, provider = EXCLUDED.provider, updated_at = now() "
-            "WHERE conversations.user_id IS NOT DISTINCT FROM EXCLUDED.user_id",
-            (conv_id, title, pg_json(messages), provider, user_id),
+            "WHERE conversations.user_id IS NOT DISTINCT FROM EXCLUDED.user_id "
+            "   OR (%s AND conversations.user_id IS NULL)",
+            (conv_id, title, pg_json(messages), provider, user_id, machine_domain),
         )
         self.connection().commit()
 
@@ -63,7 +67,7 @@ class ConversationStore:
                "FROM conversations WHERE id = %s")
         if cond:
             sql += f" AND {cond}"
-        row = self.connection().execute(sql, (conv_id, *params)).fetchone()
+        row = self._conn.execute(sql, (conv_id, *params)).fetchone()
         return dict(row) if row else None
 
     def list_conversations(self, limit: int = 50, viewer_user_id: str | None = None,
@@ -74,7 +78,7 @@ class ConversationStore:
         if cond:
             sql += f" WHERE {cond}"
         sql += " ORDER BY updated_at DESC LIMIT %s"
-        rows = self.connection().execute(sql, (*params, limit)).fetchall()
+        rows = self._conn.execute(sql, (*params, limit)).fetchall()
         return [dict(r) for r in rows]
 
     def delete_conversation(self, conv_id: str, viewer_user_id: str | None = None,
@@ -83,7 +87,7 @@ class ConversationStore:
         sql = "DELETE FROM conversations WHERE id = %s"
         if cond:
             sql += f" AND {cond}"
-        cur = self.connection().execute(sql, (conv_id, *params))
+        cur = self._conn.execute(sql, (conv_id, *params))
         self.connection().commit()
         return cur.rowcount > 0
 
@@ -94,7 +98,7 @@ class ConversationStore:
         sql = "UPDATE conversations SET title = %s, updated_at = now() WHERE id = %s"
         if cond:
             sql += f" AND {cond}"
-        cur = self.connection().execute(sql, (title, conv_id, *params))
+        cur = self._conn.execute(sql, (title, conv_id, *params))
         self.connection().commit()
         return cur.rowcount > 0
 
@@ -150,32 +154,33 @@ class ConversationStore:
         sql += where + " ORDER BY c.updated_at DESC LIMIT %s OFFSET %s"
         params += [limit, offset]
         # 动态拼接的 SQL 为 str（where 由 _admin_where 生成、参数走 params 绑定）；
-        # psycopg 的类型签名要 LiteralString/SQL，这里显式 cast 表明「已参数化、安全」。
-        return [dict(r) for r in self.connection().execute(cast(Any, sql), params).fetchall()]
+        # PgConn.execute 是唯一可信入口（内部 cast LiteralString），调用点不再逐个 ignore。
+        return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
 
     def count_all_conversations(self, q: str = "", date_from: str | None = None,
                                 date_to: str | None = None) -> int:
         """同口径计数（分页用）：过滤条件与列表共用 `_admin_where`。"""
         where, params = self._admin_where(q, date_from, date_to)
-        row = self.connection().execute(
-            cast(Any, f"SELECT count(*) AS n FROM conversations c{where}"), params).fetchone()
+        row = self._conn.execute(
+            f"SELECT count(*) AS n FROM conversations c{where}", params).fetchone()
         return int(row["n"]) if row is not None else 0
 
     def empty_conversations(self, protect_minutes: int = 10) -> dict[str, Any]:
         """空壳盘点（purge 预览）：{count, samples(标题×≤20)}；保护窗默认 10 分钟。"""
         cond = (f"{self._empty_shell_cond()} "
                 "AND updated_at < now() - make_interval(mins => %s)")
-        n = int(self.connection().execute(
+        row = self._conn.execute(
             f"SELECT count(*) AS n FROM conversations WHERE {cond}",
-            (protect_minutes,)).fetchone()["n"])
-        samples = [r["title"] for r in self.connection().execute(
+            (protect_minutes,)).fetchone()
+        n = int(row["n"]) if row is not None else 0
+        samples = [r["title"] for r in self._conn.execute(
             f"SELECT title FROM conversations WHERE {cond} "
             "ORDER BY updated_at DESC LIMIT 20", (protect_minutes,)).fetchall()]
         return {"count": n, "samples": samples}
 
     def purge_empty_conversations(self, protect_minutes: int = 10) -> int:
         """删除空壳会话（同盘点条件）；返回删除行数。"""
-        cur = self.connection().execute(
+        cur = self._conn.execute(
             f"DELETE FROM conversations WHERE {self._empty_shell_cond()} "
             "AND updated_at < now() - make_interval(mins => %s)", (protect_minutes,))
         self.connection().commit()

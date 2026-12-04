@@ -50,8 +50,14 @@ jobs:
         run: uv sync
       - name: 分层守卫 R1-R11
         run: uv run pytest tests/test_layering.py -q
-      - name: 类型检查（零新增门禁：基线 pyrefly-baseline.json 冻结 49 条存量噪音）
-        run: uv run --with pyrefly pyrefly check src --baseline pyrefly-baseline.json
+      - name: 类型检查（src 零 error；tests 存量预算，只减不增）
+        run: |
+          uv run pyrefly check src --output-format json > /tmp/pyrefly-src.json || true
+          uv run pyrefly check tests --output-format json > /tmp/pyrefly-tests.json || true
+          uv run python ../deploy/pyrefly_gate.py --label src \
+            --report /tmp/pyrefly-src.json --max-errors 0 --max-warnings 48
+          uv run python ../deploy/pyrefly_gate.py --label tests \
+            --report /tmp/pyrefly-tests.json --max-errors 214 --max-warnings 7
 
   docs-audit:
     runs-on: ubuntu-latest
@@ -86,7 +92,11 @@ jobs:
           node-version: 22
       - name: 安装依赖
         run: npm ci
+      - name: Hooks 规则（rules-of-hooks / exhaustive-deps）
+        run: npm run lint
       - name: 类型检查
         run: npx tsc --noEmit
+      - name: 单元测试（SSE 解析/seq 守卫/流 hook/附件失败语义/i18n 键对齐）
+        run: npm test
       - name: 构建（六页面 SPA 构建）
         run: npm run build

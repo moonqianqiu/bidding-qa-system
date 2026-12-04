@@ -526,9 +526,10 @@ class RecordingPg:
         # 可见域参数随 P1-1 端点归属校验加入（恒 None=新会话，放行创建）
         return None
 
-    def upsert_conversation(self, conv_id, title, messages, provider="", user_id=None):
+    def upsert_conversation(self, conv_id, title, messages, provider="", user_id=None,
+                            machine_domain=False):
         self.upserts.append({"conv_id": conv_id, "user_id": user_id,
-                             "messages": messages})
+                             "machine_domain": machine_domain, "messages": messages})
 
 
 def _armed_stream_client(settings_factory, monkeypatch, ident):
@@ -577,6 +578,7 @@ def test_user_stream_stamps_owner(settings_factory, monkeypatch):
                            headers={"Authorization": "Bearer t-fixed"})
     assert events[-1]["type"] == "done"
     assert pg.upserts and pg.upserts[0]["user_id"] == ident.user_id
+    assert pg.upserts[0]["machine_domain"] is False
 
     # legacy（无身份）→ user_id=None（机器域，与旧行为一致）
     pg2 = RecordingPg()
@@ -584,6 +586,23 @@ def test_user_stream_stamps_owner(settings_factory, monkeypatch):
     legacy = TestClient(create_app(settings_factory()))  # CORE_ENV 默认 USERS_ENABLED=false
     stream_events(legacy, {"message": "问", "conversation_id": conv})
     assert pg2.upserts and pg2.upserts[0]["user_id"] is None
+
+
+def test_admin_stream_marks_machine_domain(settings_factory, monkeypatch):
+    """P1-3：admin 续聊机器域会话时，写回必须带 machine_domain=True——
+    读侧能看到 NULL 行，写侧 owner 守卫才允许更新（否则回答静默丢失）。"""
+    from bidqa.auth.identity import Identity
+
+    ident = Identity("admin", "33333333-3333-3333-3333-333333333331", "root", "t-admin")
+    client2 = _armed_stream_client(settings_factory, monkeypatch, ident)
+    pg = RecordingPg()
+    patch_service(monkeypatch, chat=FakeChat(tools_script=[text_msg("答")]), pg=pg)
+    conv = "33333333-3333-3333-3333-333333333333"
+    events = stream_events(client2, {"message": "问", "conversation_id": conv},
+                           headers={"Authorization": "Bearer t-admin"})
+    assert events[-1]["type"] == "done"
+    assert pg.upserts and pg.upserts[0]["user_id"] == ident.user_id
+    assert pg.upserts[0]["machine_domain"] is True
 
 
 # ── 会话落库补全收尾结构（schema_v 2：assistant item 附 done+ts，刷新后回放来源/工具/图表）──
@@ -634,7 +653,8 @@ class SeededPg:
     def get_conversation(self, conv_id, viewer_user_id=None, machine_domain=False):
         return self.row if conv_id == self.conv_id else None
 
-    def upsert_conversation(self, conv_id, title, messages, provider="", user_id=None):
+    def upsert_conversation(self, conv_id, title, messages, provider="", user_id=None,
+                            machine_domain=False):
         self.upserts.append({"conv_id": conv_id, "user_id": user_id, "messages": messages})
         self.row = {**self.row, "messages": messages}
 

@@ -43,8 +43,8 @@ def _scope(request: Request) -> tuple[str | None, bool]:
     return identity.user_id, identity.role == ROLE_ADMIN
 
 
-@router.get("/api/conversations")
-def list_conversations(request: Request) -> dict[str, Any]:
+@router.get("/api/conversations", response_model=None)  # 成功 dict / 5031 JSONResponse
+def list_conversations(request: Request) -> dict[str, Any] | JSONResponse:
     store = _store_or_5031()
     if store is None:
         return _5031()

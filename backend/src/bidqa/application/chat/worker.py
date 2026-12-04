@@ -49,6 +49,7 @@ class ChatJob:
     reflect_enabled: bool = False  # WP5a Reflection 证据自检开关（同上：AGENT_REFLECT_ENABLED）
     is_guest: bool = False    # guest=不落库、历史走进程内缓存（docs/01 §3.1）
     user_id: str | None = None  # 落库归属；None=机器域（机器主 token/legacy）
+    machine_domain: bool = False  # 人类 admin/机器 token：可见并续写 user_id IS NULL 的机器域会话
     trace_id: str = ""        # 落库收尾结构携带（与 SSE done 同 id，便于对账）
     regenerate: bool = False  # A7：就地重跑上一轮回答（历史去尾部问答、落库替换 assistant）
 
@@ -133,7 +134,7 @@ def _run_chat_turn(job: ChatJob, emit: EventFn, t0: float) -> JobOutcome:
             result = direct_rag_answer(job.message, job.lang, job.image_refs,
                                        emit, str(exc), provider=job.provider,
                                        file_refs=job.file_refs)
-            result.conversation_id = job.conversation_id
+            result.conversation_id = job.conversation_id or ""
             _persist_degrade(job, result, t0)  # 与主路径对称：降级回答同样可回放
             return JobOutcome(result=result)
         except Exception:
@@ -155,11 +156,14 @@ def _persist_degrade(job: ChatJob, result: LoopResult, t0: float) -> None:
         stored_done = build_done(result, elapsed_ms=int((time.perf_counter() - t0) * 1000),
                                  trace_id=job.trace_id, provider=job.provider or "")
         store = build_conversation_store()
-        _, _, prior_summary = load_history(store, job.conversation_id)  # P2-31：降级落库保留原滚动摘要（原硬编码 "" 会抹掉 C7 摘要）
+        viewer = ((job.user_id, job.machine_domain)
+                  if (job.user_id or job.machine_domain) else None)
+        _, _, prior_summary = load_history(store, job.conversation_id, viewer=viewer)  # P2-31：降级落库保留原滚动摘要（原硬编码 "" 会抹掉 C7 摘要）
         persist_result(store, job.conversation_id, job.message,
                        result, job.provider or "", prior_summary,
                        user_id=job.user_id, done=stored_done,
-                       replace_last=job.regenerate)
+                       replace_last=job.regenerate,
+                       machine_domain=job.machine_domain)
     except Exception as exc:
         logger.warning("降级回答落库失败 conv=%s: %s: %s",
                        (job.conversation_id or "")[:8], type(exc).__name__, str(exc)[:160])
@@ -179,10 +183,10 @@ def _run_main(job: ChatJob, emit: EventFn) -> JobOutcome:
         history = guest_history.load(conv_id)
         prior_summary = ""
     else:
-        # 读侧可见域下推（审计 P1-1 纵深）：登录用户只读本人会话；机器 token/
-        # legacy（user_id None）不过滤（管理员级 + 无用户域）。fake store 桩是
-        # 单参签名，仅 user_id 存在时才传 viewer。
-        viewer = (job.user_id, False) if job.user_id else None
+        # 读侧可见域下推（审计 P1-1 纵深）：登录用户只读本人；admin/机器 token
+        # 同时可见机器域（user_id IS NULL）；legacy（user_id None 且非机器域）不过滤。
+        viewer = ((job.user_id, job.machine_domain)
+                  if (job.user_id or job.machine_domain) else None)
         conv_id, history, prior_summary = load_history(store, job.conversation_id,
                                                        viewer=viewer)
     if job.regenerate:
@@ -214,7 +218,7 @@ def _run_main(job: ChatJob, emit: EventFn) -> JobOutcome:
             guest_history.replace_last_answer(conv_id, job.message, result.answer)
         else:
             guest_history.append(conv_id, job.message, result.answer)
-        result.conversation_id = conv_id
+        result.conversation_id = conv_id or ""
         return JobOutcome(result=result)
     # 落库收尾结构与 SSE done 同一 build_done 产物（刷新后可回放来源/工具/图表）；
     # elapsed 为编排耗时，与 done 事件端到端耗时同源不同刻（差值为收尾组装的毫秒级）
@@ -223,9 +227,11 @@ def _run_main(job: ChatJob, emit: EventFn) -> JobOutcome:
     saved_id = persist_result(store, conv_id or job.conversation_id, job.message,
                               result, job.provider or "", prior_summary,
                               user_id=job.user_id, done=stored_done,
-                              replace_last=job.regenerate)
+                              replace_last=job.regenerate,
+                              machine_domain=job.machine_domain)
     # C7 压缩延后：调用方在收尾事件投递之后执行（保持原时序，不阻塞 done）
     return JobOutcome(result=result,
                       compress=defer_compress(store, saved_id, chat, job.message,
                                               result, prior_summary, history,
-                                              user_id=job.user_id))
+                                              user_id=job.user_id,
+                                              machine_domain=job.machine_domain))

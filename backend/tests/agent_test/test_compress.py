@@ -159,7 +159,8 @@ def test_compress_after_done_preserves_provider_and_owner() -> None:
         def get_conversation(self, conv_id):
             return self.row
 
-        def upsert_conversation(self, conv_id, title, messages, provider, user_id=None):
+        def upsert_conversation(self, conv_id, title, messages, provider, user_id=None,
+                                machine_domain=False):
             self.upserts.append({"title": title, "messages": messages,
                                  "provider": provider, "user_id": user_id})
             self.row = {**self.row, "title": title, "messages": messages,

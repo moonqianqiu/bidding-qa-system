@@ -129,6 +129,10 @@ class FakePg:
     def connection(self):
         return FakeConn({"bidding_procurement": 8489, "conversations": 2, "feedback": 0})
 
+    def execute(self, sql: str, params=None):
+        # PgConn 的统一执行入口：console 聚合已改走 pg.execute（SQL 收口）
+        return self.connection().execute(sql, params)
+
     def list_all_conversations(self, limit: int = 200, q: str = "", offset: int = 0,
                                date_from: str | None = None,
                                date_to: str | None = None) -> list[dict]:

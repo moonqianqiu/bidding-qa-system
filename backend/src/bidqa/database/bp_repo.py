@@ -26,12 +26,12 @@ class BpRepo:
     def query_bp(self, args: dict[str, Any]) -> tuple[list[dict], str]:
         """返回 (rows, sql)；SQL 构建异常原样抛 ValueError（工具层转坏参数）。"""
         sql, params = build_bp_query(args)
-        rows = self.connection().execute(sql, params).fetchall()
+        rows = self._conn.execute(sql, params).fetchall()
         keyword = str(args.get("keyword") or "").strip()
         if (not rows and args.get("query_type") == "detail_search"
                 and 3 <= len(keyword) <= 200):
             rsql, rparams = build_bp_query(args, reverse=True)
-            rows = self.connection().execute(rsql, rparams).fetchall()
+            rows = self._conn.execute(rsql, rparams).fetchall()
             if rows:
                 sql = rsql
         return rows, sql
@@ -53,7 +53,7 @@ class BpRepo:
         with conn.transaction():  # autocommit 连接下显式包事务：批量原子
             for row in rows:
                 values = [row.get(c) for c in cols] + [batch_id]
-                conn.execute(sql, values)
+                self._conn.execute(sql, values)
                 count += 1
         return count
 
@@ -70,7 +70,7 @@ class BpRepo:
         with conn.transaction():  # 批量写回原子性（autocommit 下显式包）
             for name, sm in mapping.items():
                 params = (sm, name, batch_id) if batch_id else (sm, name)
-                cur = conn.execute(
+                cur = self._conn.execute(
                     f"UPDATE bidding_procurement SET subject_matter = %s, updated_at = now() "
                     f"WHERE {where}",
                     params)

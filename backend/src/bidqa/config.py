@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import os
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -219,7 +220,9 @@ class Settings(BaseSettings):
             return {}
         file_vals: dict[str, str] = {}
         env_file = self.model_config.get("env_file")
-        if env_file:
+        # pydantic 允许 str/Path/Sequence；dotenv_values 只收单个路径。当前配置为 ".env"，
+        # 对序列形态保持旧行为（不读）而不是猜测合并顺序。
+        if isinstance(env_file, (str, Path)):
             file_vals = {k: v for k, v in (dotenv_values(env_file) or {}).items()
                          if isinstance(v, str)}
 

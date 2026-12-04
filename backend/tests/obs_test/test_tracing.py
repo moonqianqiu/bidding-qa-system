@@ -201,7 +201,7 @@ def test_minimal_run_emits_chat_turn_tree(settings_factory, monkeypatch) -> None
             return self.rows.get(conv_id)
 
         def upsert_conversation(self, conv_id, title, messages, provider,
-                                user_id=None) -> None:
+                                user_id=None, machine_domain=False) -> None:
             self.rows[conv_id] = {"conversation_id": conv_id, "title": title,
                                   "messages": messages, "provider": provider}
 
