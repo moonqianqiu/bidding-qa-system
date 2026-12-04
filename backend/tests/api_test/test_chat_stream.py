@@ -549,6 +549,8 @@ def test_chat_concurrency_gate_returns_429(settings_factory, monkeypatch):
 
     ident = Identity("user", "22222222-2222-2222-2222-222222222299", "zed", "t-zed")
     client2 = _armed_stream_client(settings_factory, monkeypatch, ident)
+    # 本用例只验并发闸门；CI 无 .env 时 build_chat_for 读全局 settings 会判未配置
+    monkeypatch.setattr(stream_mod, "chat_available", lambda provider: True)
     held = 0
     while stream_mod._CHAT_SLOTS.acquire(blocking=False):
         held += 1

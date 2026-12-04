@@ -126,9 +126,13 @@ def _armed(monkeypatch, settings_factory, ident):
     from types import SimpleNamespace
 
     import bidqa.api.middleware as mw
+    from bidqa.api.chat import stream as stream_mod
     store = SimpleNamespace(resolve=lambda t: ident if t == "t-fixed" else None,
                             guest_enabled=lambda: True)
     monkeypatch.setattr(mw, "build_users_store", lambda: store)
+    # CI 无 backend/.env：build_chat_for 读全局 settings 会判未配置；本文件只验
+    # 归属/可见性，前置可用性统一放行（真实 chat 能力由 test_chat_stream.py 覆盖）。
+    monkeypatch.setattr(stream_mod, "chat_available", lambda provider: True)
     return TestClient(create_app(settings_factory(USERS_ENABLED="true")))
 
 
