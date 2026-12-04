@@ -1,0 +1,90 @@
+name: Bug 报告
+description: 行为与预期不符、接口报错、部署或启动失败
+title: "[bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前先看两处，能省一轮往返：
+        - [README §4 文档索引](https://github.com/moonqianqiu/bidding-qa-system#4-文档索引唯一入口)
+        - [docs/06 §6 排障坑表 ](https://github.com/moonqianqiu/bidding-qa-system/blob/main/docs/06_部署与运维手册.md)
+
+        **日志里的 api_key、token、内网地址请先脱敏。**
+  - type: input
+    id: summary
+    attributes:
+      label: 一句话说清问题
+      placeholder: 例如：上传 30MB 的 PDF 后入库任务停在「解析中」不动
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 从哪个入口开始、点了什么、传了什么文件。能稳定复现最好，偶发也说明频率。
+      placeholder: |
+        1. 启动 bash deploy/start.sh
+        2. 打开 /console 数据入库，选「知识库」
+        3. 上传 xxx.pdf（32MB）
+        4. 任务卡在「解析中」，10 分钟无进展
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望 vs 实际
+      placeholder: |
+        期望：任务进入「解析完成」，知识库可检索到新内容
+        实际：进度停在 40%，SSE 无新事件
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 影响面
+      options:
+        - 问答 / 检索质量
+        - 数据入库（PDF / 业务库 / 知识库）
+        - 管理台 / 看板 / 图谱视图
+        - 部署与运维（启动、停止、数据服务）
+        - 前端界面与交互
+        - 其他
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: 运行环境
+      description: 系统、Python、Node，以及是否有 GPU / 是否用本机嵌入
+      placeholder: Windows 11 · Python 3.14 · Node 22 · 无 GPU · 本机 bge-m3(8003)
+    validations:
+      required: true
+  - type: dropdown
+    id: slots
+    attributes:
+      label: 模型槽位配置情况
+      description: 主模型 / 视觉 / 判分 三槽位（见 docs/01 §5）
+      options:
+        - 三槽位都已配置
+        - 只配了主模型
+        - 都没配（纯离线体验）
+        - 不确定
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志
+      description: data/run/ 下的后端或服务日志片段，以及浏览器控制台报错。已脱敏。
+      render: text
+    validations:
+      required: false
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 自检
+      options:
+        - label: 已查过 docs/06 §6 排障坑表
+          required: true
+        - label: 日志与截图中的密钥、口令、内网地址已脱敏
+          required: true

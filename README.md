@@ -1,5 +1,9 @@
 # 招投标智能问答机器人（bidding-qa-system）
 
+[![CI](https://github.com/moonqianqiu/bidding-qa-system/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/moonqianqiu/bidding-qa-system/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-3DA639.svg)](./LICENSE)
+[![Python 3.14](https://img.shields.io/badge/python-3.14-3776AB.svg)](https://www.python.org/)
+
 > 可自托管的招投标领域 RAG + Agent 问答系统：自然语言提问，系统自动在
 > **知识库 / 知识图谱 / 业务数据库 / 联网** 之间取数，给出**带来源引用**的答案；数字类问题自动配图表。
 

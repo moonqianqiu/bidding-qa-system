@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 文档索引（先看这里）
+    url: https://github.com/moonqianqiu/bidding-qa-system#4-文档索引唯一入口
+    about: 这是什么、怎么跑起来、下一份文档读哪个，README §4 按角色和问题分了表
+  - name: 部署与排障
+    url: https://github.com/moonqianqiu/bidding-qa-system/blob/main/docs/06_部署与运维手册.md
+    about: 首次安装、启停、数据初始化、验收命令、常见坑
