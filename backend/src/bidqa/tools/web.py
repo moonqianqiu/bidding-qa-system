@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from copy import deepcopy
 from typing import Any, Protocol
 
@@ -38,7 +39,7 @@ class SearchWebTool(BaseTool[SearchWebArgs]):
     name = "search_web"
     args_model = SearchWebArgs
 
-    def __init__(self, clients: dict[str, SearchClient], cache: WebCache | None = None,
+    def __init__(self, clients: Mapping[str, SearchClient], cache: WebCache | None = None,
                  depth: str = "basic", reranker: RerankClient | None = None):
         self.clients = clients  # provider 名 → 检索客户端
         self.cache = cache or WebCache()

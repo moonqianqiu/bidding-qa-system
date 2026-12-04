@@ -1,0 +1,31 @@
+// zh messages: graph（从 lib/i18n.tsx 按 feature 拆出）
+export const zhGraph = {
+  // 图谱关系视图（A17）
+  graphTitle: "图谱关系",
+  graphSub: "以任一实体为中心的一层邻域 · 可点击节点钻取（只读 · Neo4j）",
+  graphPickSubject: "标的物",
+  graphPickKind: "中心类型",
+  graphPickEntity: "实体",
+  graphCenter: "中心",
+  graphSearchPlaceholder: "或直接输入名称",
+  graphLoad: "画图",
+  graphProjects: "项目数",
+  graphAmount: "中标总额",
+  graphLegendSupplier: "供应商",
+  graphLegendPurchaser: "采购人",
+  graphLegendSubject: "标的物（中心）",
+  graphTruncated: "已按显示上限截断（非全量）",
+  graphUnavailable: "图谱不可用（Neo4j 未连接），不画空图冒充结果",
+  graphEmpty: "该标的物在图中没有关联的供应商/采购人",
+  graphHowToTitle: "如何读图",
+  graphHowToBody:
+    "中心＝当前选择的实体；周围绿点为供应商、橙点为采购人、靛蓝点为标的物；连线越粗＝该项目数越多。悬停节点可看项目数与中标金额。节点过多时按上限截断（非全量）。",
+  graphHowToClick: "点击图中任一节点，可把它设为新中心继续钻取。",
+  graphBackCenter: "返回上一个中心",
+  graphPrevBatch: "上一批",
+  graphNextBatch: "下一批",
+  graphBatch: (n: number) => `第 ${n} 批`,
+  graphZoomIn: "放大",
+  graphZoomOut: "缩小",
+  graphZoomReset: "重置视图",
+};

@@ -11,8 +11,9 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from collections.abc import Mapping
 from copy import deepcopy
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from bidqa.clients.tavily import web_cache
 from bidqa.tools.base import ToolRegistry
@@ -23,10 +24,23 @@ from bidqa.tools.graph_tool import SearchGraphTool
 from bidqa.tools.knowledge import SearchKnowledgeTool
 from bidqa.tools.web import SearchWebTool
 
+if TYPE_CHECKING:
+    from bidqa.clients.siliconflow import RerankClient
+    from bidqa.database.bp_repo import BpRepo
+    from bidqa.database.neo4j import NeoClient
+    from bidqa.tools.web import SearchClient
+
 SCHEMA_V = 2  # WP5b：done +plan_steps/reflected（docs/01 §3.4；加字段必须递增）
 
 
-def build_registry(retriever, chat, bp, neo, web_clients: dict, reranker) -> ToolRegistry:
+def build_registry(
+    retriever: Any,  # 鸭子类型：生产 Retriever / 测试 FakeRetriever 同形
+    chat: Any,       # 鸭子类型：生产 ChatClient / 测试 FakeChat 只实现 chat/chat_tools
+    bp: BpRepo | None,
+    neo: NeoClient | None,
+    web_clients: Mapping[str, SearchClient],
+    reranker: RerankClient | None,
+) -> ToolRegistry:
     """按可用组件装配工具表（能力缺失 = 不注册该工具，health/评测同口径）。
 
     retriever/bp/neo/web_clients 允许 None/空 dict（对应能力降级）；chat 由调用方

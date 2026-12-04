@@ -1,0 +1,31 @@
+// en messages: graph（从 lib/i18n.tsx 按 feature 拆出）
+export const enGraph = {
+  // Graph relationship view (A17)
+  graphTitle: "Graph view",
+  graphSub: "One-hop neighbourhood around any entity · click a node to drill (read-only · Neo4j)",
+  graphPickSubject: "Subject matter",
+  graphPickKind: "Center type",
+  graphPickEntity: "Entity",
+  graphCenter: "center",
+  graphSearchPlaceholder: "or type a name",
+  graphLoad: "Draw",
+  graphProjects: "Projects",
+  graphAmount: "Awarded total",
+  graphLegendSupplier: "Suppliers",
+  graphLegendPurchaser: "Purchasers",
+  graphLegendSubject: "Subject matter (center)",
+  graphTruncated: "Truncated to the display limit (not the full set)",
+  graphUnavailable: "Graph unavailable (Neo4j not reachable); no empty chart is drawn",
+  graphEmpty: "No linked suppliers/purchasers for this subject matter",
+  graphHowToTitle: "How to read",
+  graphHowToBody:
+    "Center = the selected entity; green dots are suppliers, orange dots are purchasers, indigo dots are subject matters; thicker edges = more projects. Hover a node for project count and awarded amount. Nodes beyond the limits are truncated (not the full set).",
+  graphHowToClick: "Click any node to make it the new center and keep drilling.",
+  graphBackCenter: "Back to previous center",
+  graphPrevBatch: "Prev batch",
+  graphNextBatch: "Next batch",
+  graphBatch: (n: number) => `Batch ${n}`,
+  graphZoomIn: "Zoom in",
+  graphZoomOut: "Zoom out",
+  graphZoomReset: "Reset view",
+};

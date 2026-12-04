@@ -7,14 +7,21 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from bidqa.agent.assembly import build_registry
 from bidqa.clients.chat_factory import build_chat, build_chat_for
 from bidqa.database.factory import build_bp_repo, build_neo
-from bidqa.rag.factory import build_retriever, build_reranker
+from bidqa.rag.factory import build_reranker, build_retriever
 from bidqa.tools.runner import ToolRunner
 
+if TYPE_CHECKING:
+    from bidqa.clients.llm import ChatClient
+    from bidqa.tools.base import ToolRegistry
 
-def build_agent_stack(provider: str | None = None) -> tuple:
+
+def build_agent_stack(provider: str | None = None
+                      ) -> tuple[ChatClient | None, ToolRegistry, ToolRunner]:
     """完整问答栈（评测/诊断入口用）：(chat, registry, runner)。
 
     chat 未配置 → (None, registry, runner)；registry 按可用组件装配（与线上
