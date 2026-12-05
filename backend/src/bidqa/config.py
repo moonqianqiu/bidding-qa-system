@@ -41,7 +41,7 @@ class Settings(BaseSettings):
     CHAT_MODEL: str = ""
     CHAT_LABEL: str = ""  # 主槽位显示别名（前端模型切换器显示用；不填=显示 CHAT_MODEL）
     QDRANT_URL: str = ""
-    QDRANT_COLLECTION: str = "bidqa_knowledge_v2"  # 版本化集合名（docs/01 §4.1）；v2=sparse_bm25 烘焙 BM25 权重（NIGHT-042）。v1 集合 2026-11-23 已删除：旧配置写 v1 会指向不存在集合
+    QDRANT_COLLECTION: str = "bidqa_knowledge_v3"  # 版本化集合名（docs/01 §4.1）；v3=三路向量全量写入（含学习型 sparse）。v1（2026-11-23）与 v2（2026-12-05）已删除：旧配置写 v1/v2 会指向不存在集合，回滚需从 data/raw 重建
     QDRANT_API_KEY: str = ""
 
     # ── 能力槽位（缺失=对应能力降级，启动成功）──

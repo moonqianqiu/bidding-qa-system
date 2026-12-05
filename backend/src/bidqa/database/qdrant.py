@@ -1,6 +1,6 @@
 """Qdrant 仓库层（docs/01 §4.1）：版本化集合 + 三路 Named Vectors + payload 校验。
 
-集合命名带版本（当前 bidqa_knowledge_v2），重建=新集合导入→原子切换配置→删旧，
+集合命名带版本（当前 bidqa_knowledge_v3），重建=新集合导入→原子切换配置→删旧，
 禁止原地清空重建。三路向量：dense(bge-m3 1024 COSINE) + sparse(bge-m3 学习型)
 + sparse_bm25(jieba 灾备：文档侧烘焙 BM25 权重、查询侧发原始词频，NIGHT-042)。
 """

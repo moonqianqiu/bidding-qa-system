@@ -38,6 +38,7 @@ data/ingest/
 .env
 backend/.env
 backend/.env.bak
+backend/.env.7z
 backend/temp_pass.txt
 
 # 评测快照改本地参考（2026-11-14 重构定版：产物不入库，与 docs/01 §4.4 滚动保留口径一致）

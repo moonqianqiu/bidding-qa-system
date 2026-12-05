@@ -144,12 +144,12 @@ def test_users_system_config_defaults():
     assert s2.ADMIN_USERNAME == "root" and s2.ADMIN_PASSWORD == "x"
 
 
-def test_collection_default_v2_baked_bm25():
-    """NIGHT-042：集合缺省切到 v2（sparse_bm25 烘焙 BM25 权重口径，docs/01 §4.1）。
+def test_collection_default_v3():
+    """NIGHT-065 起集合缺省为 v3（三路向量全量写入，docs/01 §4.1）。
 
-    向后兼容：旧 .env 若写死 v1 仍按显式配置生效（v1 集合保留即回滚口，
-    查询侧词频语义与 v1/v2 文档向量均自洽）。"""
-    assert Settings(_env_file=None).QDRANT_COLLECTION == "bidqa_knowledge_v2"
+    显式配置仍按原值生效：旧 .env 写死 v1/v2 时配置层照收，只是 v1（2026-11-23）
+    与 v2（2026-12-05）目录已删，实际指向不存在集合——回滚需从 data/raw 重建。"""
+    assert Settings(_env_file=None).QDRANT_COLLECTION == "bidqa_knowledge_v3"
     assert Settings(_env_file=None,
-                    QDRANT_COLLECTION="bidqa_knowledge_v1").QDRANT_COLLECTION == \
-        "bidqa_knowledge_v1"
+                    QDRANT_COLLECTION="bidqa_knowledge_v2").QDRANT_COLLECTION == \
+        "bidqa_knowledge_v2"
